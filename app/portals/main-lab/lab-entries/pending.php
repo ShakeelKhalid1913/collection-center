@@ -23,7 +23,7 @@ $filteredEntries = [];
 foreach ($sourceEntries as $e) {
     $status = (string)($e['status'] ?? 'pending');
     $sampleStatus = (string)($e['sample_status'] ?? $status);
-    if (!in_array($status, ['pending', 'collected', 'in_progress'], true) && !in_array($sampleStatus, ['pending', 'collected'], true)) {
+    if ($status === 'verified' || $status === 'cancelled') {
         continue;
     }
     if ($sampleFilter !== '' && strcasecmp($sampleStatus, $sampleFilter) !== 0) {
@@ -96,10 +96,15 @@ foreach ($filteredEntries as $e) {
     $dateVal = $e['created_at'] ?? $e['date'] ?? null;
     $remaining = max(0, (float)($e['amount'] ?? 0) - (float)($e['paid'] ?? 0));
 
+    $testsList = normalize_tests_list((string)($e['tests'] ?? ''), $orgId);
+    $testsHtml = $testsList !== '' 
+        ? '<span class="text-xs text-slate-700 font-semibold">' . e($testsList) . '</span>'
+        : '<span class="text-xs text-slate-400 italic">No tests assigned</span>';
+
     $rows[] = [
-        '<span class="font-mono font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-md border border-blue-200">' . e($labNo) . '</span>',
+        '<span class="font-mono font-bold text-blue-700 bg-blue-50 px-3.5 py-1.5 rounded-md border border-blue-200 whitespace-nowrap inline-block text-center min-w-[5.5rem] tracking-wide">' . e($labNo) . '</span>',
         '<span class="font-semibold text-slate-900">' . e($pName) . '</span>',
-        '<span class="text-xs text-slate-600 font-medium">' . e(normalize_tests_list((string)($e['tests'] ?? ''))) . '</span>',
+        $testsHtml,
         e((string)($e['doctor'] ?? 'Walk-in / Self')),
         status_badge($sampleStatus),
         status_badge($status),
@@ -130,7 +135,7 @@ $labNoIcon = match ($sort) {
     'lab_no_desc' => '<i class="fa-solid fa-arrow-down-9-1 text-indigo-600 ml-1"></i>',
     default => '<i class="fa-solid fa-sort text-slate-400 ml-1"></i>',
 };
-$labNoHeader = '<a href="' . e($buildSortUrl($labNoNext)) . '" class="inline-flex items-center gap-1 font-extrabold text-slate-800 hover:text-indigo-600 transition-colors" title="Toggle Latest (Year &darr;, No &darr;) / Sequential Lab No">LAB NO ' . $labNoIcon . '</a>';
+$labNoHeader = '<a href="' . e($buildSortUrl($labNoNext)) . '" class="inline-flex items-center gap-1 font-extrabold text-slate-800 hover:text-indigo-600 transition-colors whitespace-nowrap" title="Toggle Latest (Year &darr;, No &darr;) / Sequential Lab No">LAB NO ' . $labNoIcon . '</a>';
 
 $dateNext = ($sort === 'date_desc') ? 'date_asc' : 'date_desc';
 $dateIcon = match ($sort) {

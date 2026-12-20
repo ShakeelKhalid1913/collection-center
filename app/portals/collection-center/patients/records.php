@@ -8,7 +8,7 @@ require_once __DIR__ . '/../../../includes/components.php';
 
 $rows = [];
 foreach (mock('mock_patients') as $p) {
-    $display = trim(($p['title'] ?? '') . ' ' . $p['name']);
+    $display = format_patient_name((string)($p['title'] ?? ''), (string)$p['name']);
     $rows[] = [
         e($p['id']),
         e($display),

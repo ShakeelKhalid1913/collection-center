@@ -17,7 +17,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($patientId !== '') {
         $p = patient_repo()->findById($patientId, current_user()['organization_id'] ?? 'ORG-001');
         if ($p) {
-            $patientName = trim(($p['title'] ?? '') . ' ' . ($p['full_name'] ?? $p['name'] ?? ''));
+            $patientName = format_patient_name((string)($p['title'] ?? ''), (string)($p['full_name'] ?? $p['name'] ?? ''));
             $patientId = (string)($p['id'] ?? $patientId);
         }
     }
@@ -30,6 +30,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $catalog = resolve_catalog_from_post($_POST);
+    if (trim((string)($catalog['tests'] ?? '')) === '') {
+        $message = flash_error('Please select at least one test before saving the order.');
+    } else {
     $isB2b = !empty($_POST['is_b2b']) ? 1 : 0;
     $b2bClientId = trim((string)($_POST['b2b_client_id'] ?? ''));
     $b2bClientName = trim((string)($_POST['b2b_client_name'] ?? ''));
@@ -60,7 +63,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         'patient_id' => $patientId ?: 'WALK-IN',
         'patient_name' => $patientName,
         'lab_no' => trim((string)($_POST['lab_no'] ?? '')),
-        'tests' => $catalog['tests'],
+        'tests' => $catalog['selected'] ?? $catalog['tests'],
         'doctor' => $doctor,
         'route' => $route,
         'priority' => $_POST['priority'] ?? 'Normal',
@@ -81,7 +84,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($res['success']) {
         $labNo = $res['lab_no'];
-        $testCount = is_array($catalog['tests']) ? count($catalog['tests']) : (is_string($catalog['tests']) && $catalog['tests'] !== '' ? count(explode(',', $catalog['tests'])) : 1);
+        $testCount = !empty($catalog['selected']) ? count($catalog['selected']) : count(split_tests_string((string)$catalog['tests']));
         audit_log('CREATE_ENTRY', 'lab_entries', $labNo, 'Booked ' . $testCount . ' tests for ' . $patientName);
         $action = $_POST['submit_action'] ?? 'done';
         $qLab = urlencode((string)$labNo);
@@ -96,7 +99,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
     }
-    $message = flash_error('Could not save lab entry.');
+    $message = flash_error($res['error'] ?? 'Could not save lab entry.');
+    }
 }
 
 $selectedPatientId = trim((string)($_GET['patient_id'] ?? $_GET['mr'] ?? ''));
@@ -117,7 +121,7 @@ $patientMetaMap = [];
 foreach ($allPatients as $p) {
     $pid = (string)$p['id'];
     $mr = (string)($p['patient_no'] ?? $p['id']);
-    $pFull = trim(($p['title'] ?? '') . ' ' . ($p['full_name'] ?? $p['name'] ?? ''));
+    $pFull = format_patient_name((string)($p['title'] ?? ''), (string)($p['full_name'] ?? $p['name'] ?? ''));
     $phone = (string)($p['phone'] ?? '');
     $patientOpts[$pid] = $mr . ' · ' . $pFull . ($phone !== '' ? ' · ' . $phone : '');
     $patientMetaMap[$pid] = [
@@ -130,7 +134,7 @@ foreach ($allPatients as $p) {
 if ($selectedPatient && !isset($patientOpts[(string)$selectedPatient['id']])) {
     $spId = (string)$selectedPatient['id'];
     $spMr = (string)($selectedPatient['patient_no'] ?? $spId);
-    $spFull = trim(($selectedPatient['title'] ?? '') . ' ' . ($selectedPatient['full_name'] ?? $selectedPatient['name'] ?? ''));
+    $spFull = format_patient_name((string)($selectedPatient['title'] ?? ''), (string)($selectedPatient['full_name'] ?? $selectedPatient['name'] ?? ''));
     $spPhone = (string)($selectedPatient['phone'] ?? '');
     $patientOpts[$spId] = $spMr . ' · ' . $spFull . ($spPhone !== '' ? ' · ' . $spPhone : '');
     $patientMetaMap[$spId] = [
@@ -155,7 +159,7 @@ $prefilledName = '';
 $prefilledDoctor = '';
 if ($selectedPatient) {
     $prefilledMr = (string)($selectedPatient['patient_no'] ?? $nextLabMr);
-    $prefilledName = trim(($selectedPatient['title'] ?? '') . ' ' . ($selectedPatient['full_name'] ?? $selectedPatient['name'] ?? ''));
+    $prefilledName = format_patient_name((string)($selectedPatient['title'] ?? ''), (string)($selectedPatient['full_name'] ?? $selectedPatient['name'] ?? ''));
     $prefilledDoctor = (string)($selectedPatient['referring_doctor'] ?? $selectedPatient['emergency_name'] ?? '');
 }
 

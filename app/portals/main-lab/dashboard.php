@@ -139,6 +139,15 @@ ob_start();
                         <div class="text-xs text-slate-800/80 font-medium mt-1" dir="rtl" style="font-family: 'Noto Nastaliq Urdu', 'Segoe UI', Tahoma, sans-serif;">ٹیسٹ ایسٹیمیٹ / کوٹیشن</div>
                     </div>
                 </a>
+
+                <!-- 9. Doctor OPD Slip -->
+                <a href="/portals/opd-slip.php" class="group flex items-center gap-3.5 p-4 rounded-2xl bg-[#fed7aa] text-slate-900 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 border border-orange-300/60 min-h-[88px]">
+                    <i class="fa-solid fa-user-doctor text-3xl text-slate-900 shrink-0 group-hover:scale-105 transition-transform"></i>
+                    <div class="min-w-0">
+                        <div class="font-semibold text-sm sm:text-base text-slate-900 leading-tight">Doctor OPD Slip</div>
+                        <div class="text-xs text-slate-800/80 font-medium mt-1" dir="rtl" style="font-family: 'Noto Nastaliq Urdu', 'Segoe UI', Tahoma, sans-serif;">او پی ڈی ڈاکٹر پرچی اور ٹوکن</div>
+                    </div>
+                </a>
             </div>
         </div>
 
@@ -352,6 +361,15 @@ ob_start();
                         <div class="text-xs text-slate-800/80 font-medium mt-1" dir="rtl" style="font-family: 'Noto Nastaliq Urdu', 'Segoe UI', Tahoma, sans-serif;">رپورٹ ٹیمپلیٹس</div>
                     </div>
                 </a>
+
+                <!-- 5. Graph Settings -->
+                <a href="/portals/tests/graph-settings.php" class="group flex items-center gap-3.5 p-4 rounded-2xl bg-[#fde68a] text-slate-900 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 border border-amber-300/60 min-h-[88px]">
+                    <i class="fa-solid fa-chart-simple text-3xl text-slate-900 shrink-0 group-hover:scale-105 transition-transform"></i>
+                    <div class="min-w-0">
+                        <div class="font-semibold text-sm sm:text-base text-slate-900 leading-tight">Graph Settings</div>
+                        <div class="text-xs text-slate-800/80 font-medium mt-1" dir="rtl" style="font-family: 'Noto Nastaliq Urdu', 'Segoe UI', Tahoma, sans-serif;">گراف آن / آف سیٹنگز</div>
+                    </div>
+                </a>
             </div>
         </div>
 
@@ -388,6 +406,15 @@ ob_start();
                     <div class="min-w-0">
                         <div class="font-semibold text-sm sm:text-base text-slate-900 leading-tight">Patient Bill</div>
                         <div class="text-xs text-slate-800/80 font-medium mt-1" dir="rtl" style="font-family: 'Noto Nastaliq Urdu', 'Segoe UI', Tahoma, sans-serif;">مریض کا انوائس اور بل</div>
+                    </div>
+                </a>
+
+                <!-- 3c. Doctors Directory -->
+                <a href="/portals/doctors.php" class="group flex items-center gap-3.5 p-4 rounded-2xl bg-[#fbcfe8] text-slate-900 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 border border-pink-300/60 min-h-[88px]">
+                    <i class="fa-solid fa-stethoscope text-3xl text-slate-900 shrink-0 group-hover:scale-105 transition-transform"></i>
+                    <div class="min-w-0">
+                        <div class="font-semibold text-sm sm:text-base text-slate-900 leading-tight">Doctors</div>
+                        <div class="text-xs text-slate-800/80 font-medium mt-1" dir="rtl" style="font-family: 'Noto Nastaliq Urdu', 'Segoe UI', Tahoma, sans-serif;">ڈاکٹرز کی فہرست اور سیٹنگز</div>
                     </div>
                 </a>
 

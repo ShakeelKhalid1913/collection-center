@@ -80,12 +80,15 @@ function portal_nav(string $portal, string $activeKey): string
                 nav_item("{$base}/tests/packages.php", 'Test Packages', $activeKey, 'packages', null, 'fa-solid fa-boxes-packing'),
                 nav_item("{$base}/tests/b2b-rates.php", 'B2B Wholesale Rates', $activeKey, 'b2b-rates', null, 'fa-solid fa-handshake'),
                 nav_item("{$base}/templates.php", 'Report Templates', $activeKey, 'templates', null, 'fa-solid fa-bookmark'),
+                nav_item("{$base}/tests/graph-settings.php", 'Graph Settings', $activeKey, 'graph-settings', null, 'fa-solid fa-chart-simple'),
             ]),
             nav_group('Settings', [
                 nav_item("{$base}/settings/report-template.php", 'Header & Footer', $activeKey, 'settings-report', null, 'fa-solid fa-heading'),
                 nav_item("{$base}/archive.php", 'All Dates History', $activeKey, 'archive', null, 'fa-solid fa-clock-rotate-left'),
             ]),
             nav_group('More', array_values(array_filter([
+                nav_item("{$base}/doctors.php", 'Doctors Directory', $activeKey, 'doctors', null, 'fa-solid fa-stethoscope'),
+                nav_item("{$base}/opd-slip.php", 'Doctor OPD Slip', $activeKey, 'opd-slip', null, 'fa-solid fa-user-doctor'),
                 nav_item("{$base}/receipts.php", 'Patient Bill', $activeKey, 'receipts', null, 'fa-solid fa-receipt'),
                 nav_item("{$base}/settings/profile.php", 'Lab Profile', $activeKey, 'settings-profile', null, 'fa-solid fa-hospital'),
                 is_admin_user() ? nav_item("{$base}/settings/users.php", 'Users', $activeKey, 'settings-users', null, 'fa-solid fa-users') : null,
@@ -113,7 +116,6 @@ function portal_nav(string $portal, string $activeKey): string
                 nav_item("{$base}/report-history.php", 'Radiology Archive & History', $activeKey, 'report-history', null, 'fa-solid fa-folder-open text-slate-500'),
             ]),
             nav_group('Reception & Billing', [
-                nav_item("{$base}/receipt.php", 'Patient Bill / Slip', $activeKey, 'receipt', null, 'fa-solid fa-receipt'),
                 nav_item("{$base}/patients.php", 'Patients Directory', $activeKey, 'patients', null, 'fa-solid fa-users'),
                 nav_item("{$base}/patients/card.php", 'Patient MR Card', $activeKey, 'patient-card', null, 'fa-solid fa-id-card'),
                 nav_item("{$base}/financial-closing.php", 'Daily / Monthly Closing', $activeKey, 'financial-closing', null, 'fa-solid fa-calculator'),
@@ -146,6 +148,7 @@ function portal_nav(string $portal, string $activeKey): string
                 nav_item("{$base}/labs.php", 'All Network Branches', $activeKey, 'labs', null, 'fa-solid fa-sitemap'),
                 nav_item("{$base}/users.php", 'Global Staff & Admins', $activeKey, 'users', null, 'fa-solid fa-users'),
                 nav_item("{$base}/locked-records.php", 'Locked Bills & Reports', $activeKey, 'locked-records', null, 'fa-solid fa-lock text-rose-500'),
+                nav_item("{$base}/delete-entry.php", 'Delete Entry', $activeKey, 'delete-entry', null, 'fa-solid fa-trash-can text-rose-500'),
             ]),
             nav_group('Platform Security', [
                 nav_item("{$base}/audit-trail.php", 'Global Audit Trail', $activeKey, 'audit-trail', null, 'fa-solid fa-clock-rotate-left'),
@@ -159,6 +162,7 @@ function portal_nav(string $portal, string $activeKey): string
             nav_group('Staff & Operations', [
                 nav_item("{$base}/users.php", 'Staff & Permissions (RBAC)', $activeKey, 'users', null, 'fa-solid fa-user-shield'),
                 nav_item("{$base}/locked-records.php", 'Locked Bills & Reports', $activeKey, 'locked-records', null, 'fa-solid fa-lock text-rose-500'),
+                nav_item("{$base}/delete-entry.php", 'Delete Entry', $activeKey, 'delete-entry', null, 'fa-solid fa-trash-can text-rose-500'),
                 nav_item("{$base}/labs.php", 'Labs & Collection Centers', $activeKey, 'labs', null, 'fa-solid fa-sitemap'),
                 nav_item("{$base}/audit-trail.php", 'Lab Security Logs', $activeKey, 'audit-trail', null, 'fa-solid fa-clock-rotate-left'),
             ]),
@@ -344,6 +348,7 @@ function render_layout(string $title, string $portal, string $activeKey, string 
         { title: "Report History & Archive", category: "Laboratory", icon: "fa-folder-open", url: "/portals/reports/history.php", keywords: "previous reports print pdf completed" },
         { title: "Book Tests / Lab Entry", category: "Laboratory", icon: "fa-flask-vial", url: "/portals/lab-entries/new.php", keywords: "book test billing walkin entry" },
         { title: "Sample Collection & Tracking", category: "Logistics", icon: "fa-vial", url: "/portals/sample-collection.php", keywords: "courier dispatch receive vials tubes transit status" },
+        { title: "Report Graph Settings", category: "Laboratory", icon: "fa-chart-simple", url: "/portals/tests/graph-settings.php", keywords: "graph settings toggle range bar chart per test" },
         { title: "Test Estimate & Cost Calculator", category: "Laboratory", icon: "fa-calculator", url: "/portals/tests/estimate.php", keywords: "estimate quotation price calculator test rates estimate slip inquiry discount" },
         { title: "Delete / Cancel Lab Entry", category: "Laboratory", icon: "fa-user-xmark", url: "/portals/delete-entry.php", keywords: "void remove mistake refund cancel" },
 
@@ -352,8 +357,9 @@ function render_layout(string $title, string $portal, string $activeKey, string 
         { title: "Daily / Weekly / Monthly Closing Slip", category: "Finance", icon: "fa-calculator", url: "/portals/financial-closing.php", keywords: "shift day end summary closing cash reconciliation balance modality daily weekly monthly" },
         { title: "Patient Dues & Recovery", category: "Finance", icon: "fa-hand-holding-dollar", url: "/portals/patient-dues.php", keywords: "pending payment balance collect money dues" },
         { title: "Expenses & Outflow", category: "Finance", icon: "fa-file-invoice-dollar", url: "/portals/expenses.php", keywords: "bills rent electricity tea reagents expense cash" },
+        { title: "Doctors Directory", category: "Clinic & OPD", icon: "fa-stethoscope", url: "/portals/doctors.php", keywords: "doctors manage add edit delete reassign" },
         { title: "Doctor's Share & Commission", category: "Finance", icon: "fa-user-doctor", url: "/portals/doctors-share.php", keywords: "referral cut payout doctors commission percentage" },
-        { title: "Patient Bill & Receipts", category: "Finance", icon: "fa-receipt", url: "/portals/receipt.php", keywords: "print receipt invoice bill payment" },
+        { title: "Patient Bill & Receipts", category: "Finance", icon: "fa-receipt", url: "/portals/receipts.php", keywords: "print receipt invoice bill payment" },
 
         // Modalities (Diagnostic Center + Hospital)
         { title: "Echocardiography (Echo) Station", category: "Modalities", icon: "fa-heart-pulse", url: "/portals/echo.php", keywords: "echocardiography echo doppler cardiac ejection fraction" },
@@ -517,7 +523,8 @@ function render_layout(string $title, string $portal, string $activeKey, string 
 </script>
 HTML;
     echo $wa;
-    echo '<script src="/assets/js/app.js"></script></body></html>';
+    $appJsVer = @filemtime(__DIR__ . '/../../assets/js/app.js') ?: time();
+    echo '<script src="/assets/js/app.js?v=' . $appJsVer . '"></script></body></html>';
 }
 
 function render_page(string $title, string $portal, string $activeKey, string $content, bool $hideAppCredit = false): void

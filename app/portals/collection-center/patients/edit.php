@@ -7,18 +7,26 @@ require_once __DIR__ . '/../../../includes/layout.php';
 require_once __DIR__ . '/../../../includes/components.php';
 
 $message = '';
+$orgId = current_user()['organization_id'] ?? 'ORG-001';
 $patientId = trim((string)($_GET['id'] ?? $_GET['patient_no'] ?? $_POST['id'] ?? ''));
-$patient = $patientId !== '' ? patient_repo()->findById($patientId) : null;
+$patient = $patientId !== '' ? patient_repo()->findById($patientId, $orgId) : null;
+$lockedBillLabNos = $patient ? patient_repo()->getLockedBillLabNos((string)$patient['id'], $orgId) : [];
+$hasLockedBill = !empty($lockedBillLabNos);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $patient) {
-    $fullName = trim($_POST['full_name'] ?? '');
-    if ($fullName === '') {
+    $existingTitle = trim((string)($patient['title'] ?? ''));
+    $existingFullName = trim((string)($patient['full_name'] ?? $patient['name'] ?? ''));
+    $fullName = $hasLockedBill ? $existingFullName : trim($_POST['full_name'] ?? '');
+    $submittedTitle = trim((string)($_POST['title'] ?? $existingTitle));
+    $submittedName = trim((string)($_POST['full_name'] ?? $existingFullName));
+
+    if ($hasLockedBill && ($submittedName !== $existingFullName || $submittedTitle !== $existingTitle)) {
+        $message = flash_error('Bill Lock: Patient name/title cannot be changed while bill(s) ' . e(implode(', ', $lockedBillLabNos)) . ' are locked. Unlock the bill from an Admin ID first.');
+    } elseif ($fullName === '') {
         $message = flash_error('Patient full name is required.');
     } else {
         $doctor = trim($_POST['doctor'] ?? '');
-        $ok = patient_repo()->update($patient['id'], [
-            'title' => trim((string)($_POST['title'] ?? '')),
-            'full_name' => $fullName,
+        $updatePayload = [
             'relation_of' => trim($_POST['relation_of'] ?? ''),
             'phone' => $_POST['phone'] ?? '',
             'age' => (int)($_POST['age'] ?? 0),
@@ -32,11 +40,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $patient) {
             'address' => $_POST['address'] ?? '',
             'city' => $_POST['city'] ?? '',
             'notes' => $_POST['notes'] ?? '',
-        ]);
+        ];
+        if (!$hasLockedBill) {
+            $updatePayload['title'] = $submittedTitle;
+            $updatePayload['full_name'] = $fullName;
+        }
+        $ok = patient_repo()->update($patient['id'], $updatePayload, $orgId);
 
         if ($ok) {
-            $patient = patient_repo()->findById($patient['id']);
-            $message = flash_success('Patient details and referring doctor updated successfully! Any associated reports and bills have been updated.');
+            $patient = patient_repo()->findById($patient['id'], $orgId);
+            $message = flash_success($hasLockedBill
+                ? 'Patient details updated (name remained locked due to Bill Lock on ' . e(implode(', ', $lockedBillLabNos)) . ').'
+                : 'Patient details and referring doctor updated successfully! Any associated reports and bills have been updated.');
         } else {
             $message = flash_error('Failed to update patient details.');
         }
@@ -63,15 +78,31 @@ $blood = [
 $docVal = $patient['referring_doctor'] ?? $patient['emergency_name'] ?? '';
 $mrNo = $patient['patient_no'] ?? $patient['id'];
 
+$billLockNotice = '';
+$titleFieldHtml = title_input_field('Title', 'title', $patient['title'] ?? '');
+$nameFieldHtml = form_field('Full name', 'full_name', 'text', $patient['full_name'] ?? $patient['name'] ?? '', 'Legal / CNIC name');
+if ($hasLockedBill) {
+    $lockedListSafe = e(implode(', ', $lockedBillLabNos));
+    $billLockNotice = '<div class="mx-4 mt-4 sm:mx-6 p-3.5 bg-rose-50 border border-rose-300 rounded-2xl text-xs text-rose-900 font-semibold flex items-center gap-2.5">'
+        . '<i class="fa-solid fa-lock text-rose-600 text-sm"></i>'
+        . '<span><strong>Bill Lock Active (' . $lockedListSafe . '):</strong> Patient Title and Full Name cannot be changed while a bill is locked. An Admin must unlock the bill first to rename this patient.</span>'
+        . '</div>';
+    $titleFieldHtml = form_field('Title (Bill Locked)', 'title_locked_display', 'text', $patient['title'] ?? '', '', true, 'readonly disabled style="background:#f1f5f9;cursor:not-allowed;"')
+        . '<input type="hidden" name="title" value="' . e((string)($patient['title'] ?? '')) . '">';
+    $nameFieldHtml = form_field('Full name (Bill Locked)', 'full_name_locked_display', 'text', $patient['full_name'] ?? $patient['name'] ?? '', '', false, 'readonly disabled style="background:#f1f5f9;cursor:not-allowed;"')
+        . '<input type="hidden" name="full_name" value="' . e((string)($patient['full_name'] ?? $patient['name'] ?? '')) . '">';
+}
+
 $form = '<form method="post">' .
     '<input type="hidden" name="id" value="' . e($patient['id']) . '">' .
     card(
         panel_head('Edit patient details', 'MR No: ' . $mrNo) .
-        '<p class="form-section-note">Update patient demographic info or referring doctor. Changes to doctor will automatically sync to this patient’s lab reports.</p>' .
+        $billLockNotice .
+        '<p class="form-section-note">Update patient demographic info or referring doctor. Changes to doctor will automatically sync to this patient’s unlocked lab reports.</p>' .
         '<div class="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-3 sm:p-6">' .
         form_field('MR Number', 'patient_no_display', 'text', $mrNo, '', true, 'readonly disabled style="background:#f1f5f9;cursor:not-allowed;"') .
-        title_input_field('Title', 'title', $patient['title'] ?? '') .
-        form_field('Full name', 'full_name', 'text', $patient['full_name'] ?? $patient['name'] ?? '', 'Legal / CNIC name') .
+        $titleFieldHtml .
+        $nameFieldHtml .
         form_field('Father / Husband Name', 'relation_of', 'text', $patient['relation_of'] ?? '', 'F/H name', true) .
         form_field('Mobile (primary)', 'phone', 'tel', $patient['phone'] ?? '', '03xx-xxxxxxx') .
         form_field('Age', 'age', 'number', (string)($patient['age'] ?? ''), 'Years', true) .

@@ -2196,26 +2196,28 @@ textarea.field {
 }
 
 .lab-report__th-test {
-  width: 30%;
+  width: 28%;
   text-align: left !important;
+  padding-left: 0.35rem !important;
 }
 
 .lab-report__th-range {
-  width: 26%;
+  width: 27%;
   text-align: left !important;
   padding-right: 0.3rem !important;
   padding-left: 0.5rem !important;
+  white-space: nowrap;
 }
 
 .lab-report__th-unit {
-  width: 18%;
+  width: 13%;
   text-align: left !important;
   padding-right: 0.3rem !important;
   padding-left: 0.5rem !important;
 }
 
 .lab-report__th-result {
-  width: 26%;
+  width: 32%;
   text-align: left !important;
   padding-right: 0.35rem !important;
   padding-left: 0.5rem !important;
@@ -2256,9 +2258,9 @@ textarea.field {
 
 .lab-report__range-cell,
 .lab-report__unit-cell {
-  text-align: left !important;
+  text-align: center !important;
   padding-right: 0.3rem !important;
-  padding-left: 0.5rem !important;
+  padding-left: 0.3rem !important;
   font-variant-numeric: tabular-nums;
   font-family: var(--report-body-font, Arial, sans-serif) !important;
   font-size: 14px !important;
@@ -2281,10 +2283,11 @@ textarea.field {
   display: inline-block;
   width: auto;
   max-width: fit-content;
-  border-top: 2px solid #000000;
+  border: none;
+  border-top: 1.5px solid #000000;
   border-bottom: 1.5px solid #000000;
-  background: #f1f5f9;
-  padding: 0.18rem 0.6rem;
+  background: transparent;
+  padding: 0.18rem 0.35rem;
   margin: 0.1rem 0 0.05rem;
   letter-spacing: 0.02em;
   text-transform: uppercase;
@@ -2379,9 +2382,9 @@ textarea.field {
   font-weight: 900 !important;
   font-style: italic !important;
   font-size: 14.5px !important;
-  text-align: left !important;
+  text-align: center !important;
   padding-right: 0.35rem !important;
-  padding-left: 0.5rem !important;
+  padding-left: 0.35rem !important;
   color: #000000 !important;
 }
 
@@ -2638,7 +2641,8 @@ textarea.field {
   font-size: 12.5px;
   line-height: 1.45;
   border: 1px solid #cbd5e1;
-  padding: 0.5rem 1.25rem 0.85rem;
+  padding: 0 2rem 1rem;
+  box-sizing: border-box;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
 }
 
@@ -2757,9 +2761,9 @@ textarea.field {
 
 .lab-bill__stamp {
   position: absolute;
-  left: -0.5rem;
+  left: -5.5rem;
   top: 50%;
-  transform: translateY(-50%) rotate(-18deg);
+  transform: translateY(-50%) rotate(-16deg);
   width: 4.5rem;
   height: 4.5rem;
   border: 3px solid #2563eb;
@@ -2771,10 +2775,20 @@ textarea.field {
   display: flex;
   align-items: center;
   justify-content: center;
-  opacity: 0.85;
+  opacity: 0.88;
   pointer-events: none;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
+}
+
+.lab-bill__stamp--paid {
+  border-color: #16a34a;
+  color: #16a34a;
+}
+
+.lab-bill__stamp--due {
+  border-color: #dc2626;
+  color: #dc2626;
 }
 
 .lab-bill__brand-footer {
@@ -2793,7 +2807,7 @@ textarea.field {
     position: static !important;
   }
   .lab-bill {
-    position: absolute !important;
+    position: relative !important;
     top: 0 !important;
     left: 0 !important;
     right: 0 !important;
@@ -2802,7 +2816,8 @@ textarea.field {
     border: 0 !important;
     box-shadow: none !important;
     margin: 0 !important;
-    padding: 0 !important;
+    padding: 0 12mm 6mm !important;
+    box-sizing: border-box !important;
     background: #fff !important;
   }
   .lab-bill .lab-doc-brand {
@@ -2951,7 +2966,6 @@ textarea.field {
 
 @media print {
   @page {
-    size: A4 portrait;
     margin: 0;
   }
 
@@ -2959,7 +2973,6 @@ textarea.field {
     background: #fff !important;
     margin: 0 !important;
     padding: 0 !important;
-    width: 210mm !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
@@ -3095,13 +3108,99 @@ textarea.field {
   }
 
   .print-area.lab-bill {
-    position: absolute !important;
+    position: relative !important;
     top: 0 !important;
     left: 0 !important;
     right: 0 !important;
     width: 100% !important;
     margin: 0 !important;
+    padding: 0 12mm 6mm !important;
+    box-sizing: border-box !important;
+  }
+
+  .print-area.opd-slip-print {
+    width: 210mm !important;
+    min-height: 268mm !important;
+    max-height: 274mm !important;
+    margin: 0 auto !important;
+    padding: 6mm 12mm !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    box-sizing: border-box !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .closing-slip-print {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
     padding: 0 !important;
+    box-sizing: border-box !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #fff !important;
+  }
+  .closing-slip-sheet {
+    width: 100% !important;
+    min-height: 275mm !important;
+    box-sizing: border-box !important;
+    padding: 6mm 6mm !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: auto !important;
+    break-after: auto !important;
+    background: #fff !important;
+  }
+  .closing-slip-sheet.page-break {
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+  .closing-slip-sheet:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+  .closing-slip-content {
+    flex: 1 1 auto !important;
+  }
+  .closing-slip-signatures {
+    flex: 0 0 auto !important;
+    margin-top: auto !important;
+    padding-top: 6mm !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .closing-slip-print table {
+    width: 100% !important;
+    max-width: 100% !important;
+    border-collapse: collapse !important;
+    table-layout: auto !important;
+  }
+  .closing-slip-print th,
+  .closing-slip-print td {
+    padding: 2.5px 3.5px !important;
+    font-size: 9.5px !important;
+    line-height: 1.2 !important;
+  }
+  .closing-slip-print th {
+    font-size: 9px !important;
+    white-space: nowrap !important;
+  }
+  .closing-slip-print .overflow-x-auto {
+    overflow: visible !important;
+  }
+  .closing-slip-print thead {
+    display: table-header-group !important;
+  }
+  .closing-slip-print tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
   }
 
   .lab-report {
@@ -3129,6 +3228,11 @@ textarea.field {
     break-after: page !important;
   }
 
+  .lab-report tbody.lab-report__test-block {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
   .lab-report:first-child,
   .lab-report:first-of-type {
     page-break-before: avoid !important;
@@ -3145,69 +3249,71 @@ textarea.field {
     break-inside: avoid !important;
   }
 
-  /* Imaging / Radiology reports: compact typography to guarantee 1-page fit */
+  /* Imaging / Radiology reports: clean typography that guarantees 1-page fit without destroying fonts or spacing */
   .lab-report--imaging .lab-report__header {
-    padding-bottom: 0.05rem !important;
+    padding-bottom: 0.1rem !important;
   }
   .lab-report--imaging .lab-report__meta {
-    margin-bottom: 0.1rem !important;
+    margin-bottom: 0.2rem !important;
   }
   .lab-report--imaging .lab-report__meta-cell {
-    padding: 0.5px 3px !important;
-    font-size: 10.5px !important;
-    line-height: 1.15 !important;
+    padding: 1px 3px !important;
+    font-size: 11px !important;
+    line-height: 1.2 !important;
   }
   .lab-report--imaging .lab-report__body {
     flex: 1 1 auto !important;
   }
   .lab-report--imaging .lab-report__imaging-row td {
-    padding: 1px 2px !important;
+    padding: 2px 4px !important;
   }
   .lab-report--imaging .lab-report__imaging-narrative {
-    font-size: 10.5px !important;
-    line-height: 1.25 !important;
-    padding: 1px 2px !important;
-  }
-  .lab-report--imaging .lab-report__imaging-narrative * {
-    line-height: 1.25 !important;
+    font-size: var(--report-body-size, 13px) !important;
+    line-height: 1.35 !important;
+    padding: 2px 4px !important;
   }
   .lab-report--imaging .lab-report__imaging-narrative p,
   .lab-report--imaging .lab-report__imaging-narrative div {
-    margin-top: 1px !important;
-    margin-bottom: 1px !important;
+    margin-top: 0.2em !important;
+    margin-bottom: 0.2em !important;
   }
   .lab-report--imaging .lab-report__imaging-narrative ul,
   .lab-report--imaging .lab-report__imaging-narrative ol {
-    margin-top: 1px !important;
-    margin-bottom: 1px !important;
-    padding-left: 15px !important;
+    margin-top: 0.2em !important;
+    margin-bottom: 0.2em !important;
+    padding-left: 18px !important;
   }
   .lab-report--imaging .lab-report__imaging-narrative li {
-    margin-bottom: 0.5px !important;
-    line-height: 1.25 !important;
+    margin-bottom: 2px !important;
+    line-height: 1.3 !important;
+  }
+  .lab-report--imaging .lab-report__imaging-narrative .narrative-spacer {
+    height: 0.75em !important;
+    min-height: 0.75em !important;
+    display: block !important;
   }
   .lab-report--imaging .lab-report__footer {
     margin-top: auto !important;
-    padding-top: 0.05rem !important;
+    padding-top: 0.1rem !important;
   }
   .lab-report--imaging .lab-report__signatory {
-    padding-top: 1px !important;
+    padding-top: 2px !important;
   }
   .lab-report--imaging .lab-report__signatory-name {
-    font-size: 9.5px !important;
+    font-size: 10.5px !important;
   }
   .lab-report--imaging .lab-report__signatory-line {
-    font-size: 8px !important;
-    line-height: 1.1 !important;
+    font-size: 9px !important;
+    line-height: 1.15 !important;
   }
   .lab-report--imaging .lab-report__disclaimer {
-    margin: 1px 0 !important;
-    font-size: 7px !important;
+    margin: 2px 0 !important;
+    font-size: 8px !important;
   }
   .lab-report--imaging .lab-report__contact-bar {
-    padding: 2px 4px !important;
-    font-size: 8.5px !important;
-    margin-top: 1px !important;
+    padding: 3px 6px !important;
+    font-size: 9px !important;
+    margin-top: 2px !important;
   }
 
   /* Dense mode for comprehensive tests like CBC, LFT, RFT to guarantee 1-page fit on Letter & A4 */
@@ -3249,6 +3355,11 @@ textarea.field {
   .lab-report--dense .lab-report__disclaimer {
     margin: 1px 0 2px 0 !important;
     font-size: 8px !important;
+  }
+
+  .lab-report__test-block {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
   }
 
   .lab-report--page-break {

@@ -12,10 +12,10 @@ $orgId = current_user()['organization_id'] ?? 'ORG-001';
 $allEntries = lab_repo()->getAll($orgId);
 
 // Filter entries that contain pathology/laboratory tests (or general lab entries)
-$labEntries = array_values(array_filter($allEntries, function ($e) {
+$labEntries = array_values(array_filter($allEntries, function ($e) use ($orgId) {
     $tests = (string)($e['tests'] ?? '');
     // If it has tests, check if at least one is pathology or not pure imaging
-    $testArr = array_filter(array_map('trim', explode(',', $tests)));
+    $testArr = split_tests_string($tests, $orgId);
     if (empty($testArr)) {
         return true;
     }
@@ -78,7 +78,7 @@ if (empty($labEntries)) {
 
         $q = urlencode($labNo);
         $testPills = '';
-        foreach (array_slice(array_filter(array_map('trim', explode(',', $tests))), 0, 4) as $tn) {
+        foreach (array_slice(split_tests_string($tests, $orgId), 0, 4) as $tn) {
             $testPills .= '<span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 mr-1 mb-0.5">' . e($tn) . '</span>';
         }
 

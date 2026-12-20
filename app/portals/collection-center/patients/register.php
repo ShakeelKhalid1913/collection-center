@@ -51,7 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
         }
-        $message = flash_error('Failed to save patient.');
+        $message = flash_error($res['error'] ?? 'Failed to save patient.');
     } else {
         $message = flash_error('Please provide patient full name.');
     }

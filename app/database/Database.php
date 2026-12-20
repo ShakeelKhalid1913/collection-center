@@ -28,6 +28,7 @@ class Database
 
         try {
             $this->pdo = new PDO($dsn, $config['username'], $config['password'], $config['options']);
+            try { $this->pdo->exec("SET time_zone = '+05:00'"); } catch (\Throwable $ignored) {}
             $this->connected = true;
         } catch (PDOException $e) {
             $this->connected = false;
@@ -66,7 +67,9 @@ class Database
             $config['charset']
         );
 
-        return new PDO($dsn, $config['username'], $config['password'], $config['options']);
+        $pdo = new PDO($dsn, $config['username'], $config['password'], $config['options']);
+        try { $pdo->exec("SET time_zone = '+05:00'"); } catch (\Throwable $ignored) {}
+        return $pdo;
     }
 
     /**

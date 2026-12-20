@@ -17,18 +17,21 @@ $activeTest = trim((string)($_GET['test'] ?? $_POST['active_test'] ?? ''));
 
 $entry = null;
 if ($labNo !== '') {
-    $entry = lab_repo()->findByLabNo($labNo);
+    $entry = lab_repo()->findByLabNo($labNo, $orgId);
     if (!$entry) {
         $singleRes = result_repo()->findResult($labNo);
         if ($singleRes && !empty($singleRes['lab_no'])) {
             $labNo = $singleRes['lab_no'];
-            $entry = lab_repo()->findByLabNo($labNo);
+            $entry = lab_repo()->findByLabNo($labNo, $orgId);
         }
+    }
+    if ($entry && !empty($entry['lab_no'])) {
+        $labNo = (string)$entry['lab_no'];
     }
 }
 
 if (!$entry) {
-    $allEntries = lab_repo()->getAll();
+    $allEntries = lab_repo()->getAll($orgId);
     foreach ($allEntries as $e) {
         if (($e['status'] ?? '') !== 'verified' && ($e['status'] ?? '') !== 'completed') {
             $entry = $e;
@@ -84,7 +87,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['ajax_save_page_group
     }
 
     if ($pageMap !== []) {
-        result_repo()->assignPrintPages($targetLabNo, $pageMap);
+        $pageOrg = (string)((lab_repo()->findByLabNo($targetLabNo, $orgId)['organization_id'] ?? $orgId));
+        result_repo()->assignPrintPages($targetLabNo, $pageMap, $pageOrg);
     }
 
     audit_log('UPDATE_PAGE_GROUPING', 'results', $targetLabNo, 'Updated print page grouping');
@@ -105,10 +109,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
     $resItems = $_POST['results'] ?? [];
     $notes = trim((string)($_POST['clinical_notes'] ?? ''));
 
+    $curEntryForLock = lab_repo()->findByLabNo($postLabNo, $orgId);
+    if ($curEntryForLock && !empty($curEntryForLock['lab_no'])) {
+        $postLabNo = (string)$curEntryForLock['lab_no'];
+    }
+    $postOrgId = (string)($curEntryForLock['organization_id'] ?? $orgId);
+
     if (isset($_POST['toggle_report_lock'])) {
         $lockAction = (string)$_POST['toggle_report_lock'];
         if ($lockAction === 'lock') {
-            lab_repo()->lockReport($postLabNo, current_user()['name'] ?? 'Staff');
+            lab_repo()->lockReport($postLabNo, current_user()['name'] ?? 'Staff', $postOrgId);
             audit_log('LOCK_REPORT', 'lab_entries', $postLabNo, "Report locked by " . (current_user()['name'] ?? 'Staff'));
             header('Location: /portals/results/entry.php?lab_no=' . urlencode($postLabNo) . '&test=' . urlencode($activeTest) . '&report_locked=1');
             exit;
@@ -116,7 +126,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
             if (!is_admin_user()) {
                 $message = flash_error('Security Restriction: Only an Admin account can unlock a locked diagnostic report.');
             } else {
-                lab_repo()->unlockReport($postLabNo);
+                lab_repo()->unlockReport($postLabNo, $postOrgId);
                 audit_log('UNLOCK_REPORT', 'lab_entries', $postLabNo, "Report unlocked by Admin " . (current_user()['name'] ?? 'Admin'));
                 header('Location: /portals/results/entry.php?lab_no=' . urlencode($postLabNo) . '&test=' . urlencode($activeTest) . '&report_unlocked=1');
                 exit;
@@ -124,20 +134,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
         }
     }
 
-    $curEntryForLock = lab_repo()->findByLabNo($postLabNo);
     $isReportLocked = !empty($curEntryForLock['is_report_locked']);
-    if ($isReportLocked && !is_admin_user()) {
-        if (!empty($_POST['ajax_save'])) {
-            header('Content-Type: application/json; charset=utf-8');
-            echo json_encode(['success' => false, 'error' => 'Security Lock: This report is locked. Only an Admin account can modify test results.']);
+
+    // Report Lock NEVER blocks opening, printing, generating PDF, or browsing tests on the visit.
+    if ($isReportLocked) {
+        if (!empty($_POST['goto_print'])) {
+            header('Location: /portals/reports/preview.php?lab_no=' . urlencode($postLabNo) . '&autoprint=1');
             exit;
         }
-        $message = flash_error('Security Lock: This report has been reviewed and locked. Test results can only be modified with an Admin account.');
+        if (!empty($_POST['goto_preview'])) {
+            header('Location: /portals/reports/preview.php?lab_no=' . urlencode($postLabNo));
+            exit;
+        }
+        if (!empty($_POST['jump_to_test'])) {
+            header('Location: /portals/results/entry.php?lab_no=' . urlencode($postLabNo) . '&test=' . urlencode((string)$_POST['jump_to_test']));
+            exit;
+        }
+        if (!empty($_POST['ajax_save'])) {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['success' => false, 'error' => 'Report Lock: Result entry is locked. Unlock this report from an Admin account to edit results.']);
+            exit;
+        }
+        $lockErrMsg = is_admin_user()
+            ? 'Report Lock: Result entry fields are locked. Click "Unlock Report (Admin)" first to edit results. Opening, printing, and PDF remain available.'
+            : 'Report Lock: Result entry is locked. Only an Admin account can unlock this report to edit results. You can still view, print, and download the PDF report.';
+        $message = flash_error($lockErrMsg);
         $entry = $curEntryForLock;
         $labNo = $postLabNo;
     } else {
         // Automatically advance transit lifecycle to result_entered
-        lab_repo()->updateTransitStatus($postLabNo, 'result_entered');
+        lab_repo()->updateTransitStatus($postLabNo, 'result_entered', null, $postOrgId);
         audit_log('UPDATE_RESULTS', 'results', $postLabNo, "Updated test results for active test '{$activeTest}'");
 
     $batchData = [];
@@ -174,11 +200,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
     }
 
     if (!empty($batchData)) {
-        result_repo()->saveResultsBatch($postLabNo, $batchData);
+        result_repo()->saveResultsBatch($postLabNo, $batchData, $postOrgId);
     }
 
     // Determine overall completion status for lab_entries
-    $allResultsAfterSave = result_repo()->getResultsByLabNo($postLabNo);
+    $allResultsAfterSave = result_repo()->getResultsByLabNo($postLabNo, $postOrgId);
     $hasValues = false;
     $allFilled = true;
     foreach ($allResultsAfterSave as $r) {
@@ -193,10 +219,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
         }
     }
     if ($hasValues) {
-        $curEntry = lab_repo()->findByLabNo($postLabNo);
+        $curEntry = lab_repo()->findByLabNo($postLabNo, $postOrgId);
         if (($curEntry['status'] ?? '') !== 'verified') {
             $newEntryStatus = $allFilled ? 'completed' : 'in_progress';
-            lab_repo()->updateStatus($postLabNo, $newEntryStatus);
+            lab_repo()->updateStatus($postLabNo, $newEntryStatus, null, $postOrgId);
         }
     }
 
@@ -210,7 +236,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
         $pageMap = $_POST['page_map'];
     }
     if ($pageMap !== []) {
-        result_repo()->assignPrintPages($postLabNo, $pageMap);
+        result_repo()->assignPrintPages($postLabNo, $pageMap, $postOrgId);
     }
     if (!empty($_POST['ajax_save_page_grouping'])) {
         header('Content-Type: application/json');
@@ -236,7 +262,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
         $entryUpdates['reporting_doctor_desig'] = trim((string)$_POST['reporting_doctor_desig']);
     }
     if (!empty($entryUpdates)) {
-        lab_repo()->updateEntry($postLabNo, $entryUpdates);
+        lab_repo()->updateEntry($postLabNo, $entryUpdates, $postOrgId);
     }
 
     if (isset($_POST['test_methodology'])) {
@@ -270,7 +296,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
 
     if (!empty($_POST['send_verify']) || !empty($_POST['goto_preview'])) {
         if (!empty($_POST['send_verify'])) {
-            result_repo()->verifyAllByLabNo($postLabNo, current_user()['name'] ?? 'Laboratory Staff');
+            result_repo()->verifyAllByLabNo($postLabNo, current_user()['name'] ?? 'Laboratory Staff', $postOrgId);
         }
         header('Location: /portals/reports/preview.php?lab_no=' . urlencode($postLabNo));
         exit;
@@ -305,7 +331,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
     }
 
         $message = flash_success('Results saved. Unchecked rows stay off the printed report.');
-        $entry = lab_repo()->findByLabNo($postLabNo);
+        $entry = lab_repo()->findByLabNo($postLabNo, $postOrgId);
         $labNo = $postLabNo;
     }
 }
@@ -335,11 +361,12 @@ $regAt = e(format_datetime_report($entry['created_at'] ?? null));
 $notes = e((string)($entry['clinical_notes'] ?? ''));
 $labNoSafe = e($labNo);
 
+$entryOrgId = (string)($entry['organization_id'] ?? $orgId);
 $resultRows = result_repo()->ensureResultsInitialized(
     $labNo,
     (string)($entry['tests'] ?? ''),
     (string)($entry['patient_name'] ?? ($patient['full_name'] ?? '')),
-    $orgId
+    $entryOrgId
 );
 
 // Group rows by test name (CBC, LFT, …)
@@ -403,7 +430,7 @@ foreach ($testNames as $i => $tn) {
 $activeRows = $byTest[$activeTest] ?? [];
 
 // Resolve catalog meta for dropdown options and methodology on the active test
-$activeTestMeta = test_repo()->findByCode($activeTest, $orgId);
+$activeTestMeta = test_repo()->findByCode($activeTest, $entryOrgId);
 $activeTestId = (string)($activeTestMeta['id'] ?? '');
 $activeTestMethodology = (string)($activeTestMeta['methodology'] ?? '');
 $testResultType = !empty($activeTestMeta['result_type']) ? strtolower((string)$activeTestMeta['result_type']) : '';
@@ -553,6 +580,9 @@ $currentImagingValSafe = e($currentImagingVal);
 $currentImagingFontSize = (!empty($imagingRow['unit']) && preg_match('/^[0-9]+(?:\.[0-9]+)?px$/', (string)$imagingRow['unit']))
     ? (string)$imagingRow['unit']
     : '14px';
+$currentImagingAlign = (!empty($imagingRow['reference_range']) && in_array(strtolower(trim((string)$imagingRow['reference_range'])), ['left', 'center', 'right', 'justify'], true))
+    ? strtolower(trim((string)$imagingRow['reference_range']))
+    : 'left';
 
 // Load doctors for report signatory selection
 $imagingDocs = setting_repo()->getSignatories($orgId, 'imaging');
@@ -640,7 +670,7 @@ $pageAssignments = [];
 $maxPage = 4;
 foreach ($resultRows as $rr) {
     $tn = trim((string)($rr['test'] ?? 'Test'));
-    $pg = max(1, (int)($rr['print_page'] ?? 1));
+    $pg = max(0, (int)($rr['print_page'] ?? 1));
     $pageAssignments[$tn] = $pg;
     $maxPage = max($maxPage, $pg);
 }
@@ -683,7 +713,12 @@ foreach ($activeRows as $r) {
     $paramName = e($r['parameter'] ?: ($r['test'] ?? 'Test'));
     $val = e($r['value'] ?? '');
     $unit = e($r['unit'] ?? '');
-    $rangeRaw = (string)($r['reference_range'] ?: ($r['range'] ?? '—'));
+    $rangeRaw = array_key_exists('reference_range', $r) && $r['reference_range'] !== null
+        ? (string)$r['reference_range']
+        : (string)($r['range'] ?? '');
+    if ($rangeRaw === '—') {
+        $rangeRaw = '';
+    }
     $range = e($rangeRaw);
     $flag = strtolower((string)($r['flag'] ?? ''));
     if ($flag === '' && ($r['value'] ?? '') !== '') {
@@ -719,11 +754,15 @@ foreach ($activeRows as $r) {
     $subHtml = criteria_table_builder_field('results[' . $rId . '][sub_table]', $subValRaw);
     $resultNote = e($r['result_note'] ?? '');
 
+    $hasConfiguredOptions = ($testResultOptions !== null && !empty($testResultOptions));
+    $isNumericSubParam = (bool)preg_match('/\b(patient\s*value|cut[\s-]*off|cutoff|index|s\/co|ratio|optical\s*density|\bod\b|titer|titre|absorbance|reading|value)\b/i', $paramName)
+        && !preg_match('/\b(result|interpretation|status|remark)\b/i', $paramName);
+
     $rowOptions = null;
-    if ($testResultOptions !== null && !empty($testResultOptions)) {
+    if ($hasConfiguredOptions && !$isNumericSubParam) {
         // High priority: Test Catalog configured options!
         $rowOptions = $testResultOptions;
-    } elseif ($rangeRaw !== '' && $rangeRaw !== '—') {
+    } elseif (!$isNumericSubParam && $rangeRaw !== '' && $rangeRaw !== '—') {
         $rowOptions = parse_result_options($rangeRaw);
     }
 
@@ -732,29 +771,52 @@ foreach ($activeRows as $r) {
     $activeCat = strtolower((string)($activeTestMeta['category'] ?? ''));
 
     $isCbcInvestigation = (bool)preg_match('/\b(cbc|complete blood|haematology|hematology)\b/i', $activeTest);
+    $isUceInvestigation = (bool)preg_match('/\b(uce|urine complete|urine c\/e|urine ce)\b/i', $activeTest);
     $hasNumericRange = preg_match('/^[0-9]/', $rangeRaw) || preg_match('/[0-9]+\s*[\-–]\s*[0-9]+/', $rangeRaw);
 
-    // Screening/Serology investigations (HIV, HBsAg, HCV, VDRL, H. Pylori, Malaria / MP) must always be Negative / Positive
-    $isScreeningInvestigation = !$isCbcInvestigation && !$hasNumericRange && (
+    // Screening/Serology investigations (only as fallback when test catalog hasn't set custom options or numeric/text type)
+    $isScreeningInvestigation = !$isCbcInvestigation && !$isUceInvestigation && !$hasNumericRange && !$isNumericSubParam && (
         preg_match('/hiv|hbsag|hbs\s*ag|hbeag|hbe\s*ag|hcv|vdrl|tpha|pylori|malaria|\bmp\b|screening/i', $combinedName)
         || in_array($activeCat, ['serology', 'immunology', 'rapid tests'], true)
     );
 
-    // Numeric investigations: CBC parameters, anything with numeric range, or explicit numeric tests
-    $isExplicitlyNumeric = $isCbcInvestigation || $hasNumericRange || (
-        !$isScreeningInvestigation && (
-            ($testResultType === 'numeric')
-            || preg_match('/hba1c|glycated|\ba1c\b|sugar|glucose|cholesterol|triglyceride|urea|creatinine|uric|bilirubin|tsh|ft3|ft4|vitamin|ferritin|calcium/i', $combinedName)
+    // Numeric investigations: CBC parameters, ELISA numeric rows, anything with numeric range, or explicit numeric/text tests (excluding UCE)
+    $isExplicitlyNumeric = !$isUceInvestigation && ($isCbcInvestigation || $isNumericSubParam || $hasNumericRange || (
+        !$hasConfiguredOptions && (
+            ($testResultType === 'numeric' || $testResultType === 'text')
+            || (!$isScreeningInvestigation && preg_match('/hba1c|glycated|\ba1c\b|sugar|glucose|cholesterol|triglyceride|urea|creatinine|uric|bilirubin|tsh|ft3|ft4|vitamin|ferritin|calcium/i', $combinedName))
         )
-    );
+    ));
 
     $isQualitative = !$isExplicitlyNumeric && (
         $isScreeningInvestigation
-        || preg_match('/non\s*reactive|reactive|negative|positive|detected|non\s*detected|not\s*detected/i', $rangeRaw)
+        || preg_match('/non[\s-]*reactive|reactive|negative|positive|detected|non\s*detected|not\s*detected/i', $rangeRaw)
         || preg_match('/widal|typhidot|pregnancy|ict|rapid|covid|antigen|antibody|dengue|syphilis|chlamydia/i', $combinedName)
     );
 
-    if ($isExplicitlyNumeric) {
+    if ($isUceInvestigation) {
+        $pLow = strtolower($paramName);
+        if (str_contains($pLow, 'color') || str_contains($pLow, 'colour')) {
+            $rowOptions = ['Yellow', 'Pale Yellow', 'Dark Yellow', 'Amber', 'Reddish', 'Straw'];
+        } elseif (str_contains($pLow, 'appear')) {
+            $rowOptions = ['Clear', 'Slightly Turbid', 'Turbid', 'Cloudy'];
+        } elseif (str_contains($pLow, 'specific') || str_contains($pLow, 'gravity')) {
+            $rowOptions = ['1.010', '1.015', '1.020', '1.025', '1.030'];
+        } elseif (preg_match('/\bph\b/i', $pLow)) {
+            $rowOptions = ['5.0', '5.5', '6.0', '6.5', '7.0', '7.5', '8.0'];
+        } elseif (str_contains($pLow, 'urobilinogen')) {
+            $rowOptions = ['Normal', 'Increased'];
+        } elseif (str_contains($pLow, 'ketone') || str_contains($pLow, 'nitrite')) {
+            $rowOptions = ['Negative', 'Positive', 'Trace'];
+        } elseif (str_contains($pLow, 'protein') || str_contains($pLow, 'glucose') || str_contains($pLow, 'blood') || str_contains($pLow, 'bilirubin') || str_contains($pLow, 'leukocyte')) {
+            $rowOptions = ['Nil', 'Negative', 'Trace', '1+ (OnePlus)', '2+ (TwoPlus)', '3+ (ThreePlus)', '4+ (FourPlus)', 'Positive'];
+        } else {
+            $rowOptions = ['Nil', 'Occasional', 'Few', 'Moderate', 'Many', '0 - 1', '1 - 2', '2 - 4', '3 - 4', '4 - 6', '8 - 10', 'Numerous'];
+        }
+        // Leave Reference Range untouched / blank for Urine tests
+        $rangeRaw = '—';
+        $range = '—';
+    } elseif ($isExplicitlyNumeric) {
         $rowOptions = null;
     } elseif ($rowOptions === null && $isScreeningInvestigation) {
         $rowOptions = ['Negative', 'Positive'];
@@ -764,9 +826,9 @@ foreach ($activeRows as $r) {
         $rowOptions = ['A Positive (A+)', 'B Positive (B+)', 'O Positive (O+)', 'AB Positive (AB+)', 'A Negative (A-)', 'B Negative (B-)', 'O Negative (O-)', 'AB Negative (AB-)'];
     }
 
-    if ($rowOptions !== null && $isScreeningInvestigation) {
+    if ($rowOptions !== null && !$hasConfiguredOptions && $isScreeningInvestigation) {
         $rowOptions = ['Negative', 'Positive'];
-    } elseif ($rowOptions !== null && $isQualitative) {
+    } elseif ($rowOptions !== null && !$hasConfiguredOptions && $isQualitative) {
         $qualitativeStandard = ['Negative', 'Trace', '1+ (OnePlus)', '2+ (TwoPlus)', '3+ (ThreePlus)', '4+ (FourPlus)', 'OnePlus', 'Positive', 'Non Detected', 'Detected', 'Nil'];
         foreach ($qualitativeStandard as $qs) {
             $exists = false;
@@ -814,8 +876,12 @@ foreach ($activeRows as $r) {
                 }
             }
             if (!$foundPref) {
-                if (in_array('Negative', $rowOptions, true)) {
+                if ($isUceInvestigation && !empty($rowOptions)) {
+                    $curVal = $rowOptions[0];
+                } elseif (in_array('Negative', $rowOptions, true)) {
                     $curVal = 'Negative';
+                } elseif (in_array('Non-Reactive', $rowOptions, true)) {
+                    $curVal = 'Non-Reactive';
                 } elseif (in_array('Non Reactive', $rowOptions, true)) {
                     $curVal = 'Non Reactive';
                 } elseif ($rangeRaw !== '—' && $rangeRaw !== '') {
@@ -865,7 +931,10 @@ foreach ($activeRows as $r) {
             <input type="hidden" name="results[{$rId}][flag]" value="{$flag}" data-auto-flag>
         </td>
         <td class="px-2 py-1.5 text-sm align-top text-right">
-            <input type="text" name="results[{$rId}][range]" value="{$range}" class="field text-xs w-32 py-1 px-2 font-mono text-right" placeholder="—" title="Reference range / number (e.g. 12-16)" data-ref-range-input>
+            <textarea name="results[{$rId}][range]" rows="2" class="field text-xs w-36 py-1 px-2 font-mono text-right" placeholder="—" title="Reference range (supports multiple lines)" data-ref-range-input>{$range}</textarea>
+            <div class="mt-0.5 text-right">
+                <button type="button" onclick="const ta=this.closest('td').querySelector('textarea[data-ref-range-input]'); if(ta){ta.value=''; ta.dispatchEvent(new Event('input',{bubbles:true}));}" class="text-[10px] font-semibold text-rose-500 hover:text-rose-700 cursor-pointer" title="Clear reference range for this row">Clear range</button>
+            </div>
         </td>
         <td class="px-2 py-1.5 text-sm align-top text-right">
             <input type="text" name="results[{$rId}][unit]" value="{$unit}" class="field text-xs w-20 py-1 px-2 text-right" placeholder="—" title="Unit of measurement (e.g. g/dL, mg/dL)">
@@ -961,11 +1030,11 @@ $reportLockBannerHtml = '';
 if ($isReportLocked) {
     $unlockActionHtml = $isAdmin
         ? '<button type="submit" name="toggle_report_lock" value="unlock" form="results-workspace" class="btn btn-secondary text-xs font-bold text-rose-800 bg-white border border-rose-300 hover:bg-rose-100 shadow-2xs py-2 px-3.5"><i class="fa-solid fa-lock-open mr-1.5 text-rose-600"></i> Unlock Report (Admin)</button>'
-        : '<span class="inline-flex items-center gap-1.5 text-xs font-bold text-rose-800 bg-white px-3 py-2 rounded-xl border border-rose-200 shadow-2xs"><i class="fa-solid fa-shield-halved text-rose-600"></i> Locked (Admin Only)</span>';
+        : '<span class="inline-flex items-center gap-1.5 text-xs font-bold text-rose-800 bg-white px-3 py-2 rounded-xl border border-rose-200 shadow-2xs"><i class="fa-solid fa-shield-halved text-rose-600"></i> Result Fields Locked</span>';
 
     $lockSubtext = $isAdmin
-        ? 'Locked on ' . $reportLockedAt . ' by <strong>' . $reportLockedBy . '</strong>. You are logged in as Admin — you can edit values or unlock.'
-        : 'Reviewed and locked on ' . $reportLockedAt . ' by <strong>' . $reportLockedBy . '</strong>. To ensure medical report integrity, staff editing is disabled. Only an Admin account can unlock or edit.';
+        ? 'Locked on ' . $reportLockedAt . ' by <strong>' . $reportLockedBy . '</strong>. Result entry fields are locked until you click <strong>Unlock Report</strong>. Report preview, PDF download, and printing remain open.'
+        : 'Locked on ' . $reportLockedAt . ' by <strong>' . $reportLockedBy . '</strong>. Result entry fields cannot be changed until unlocked by Admin. You can still freely open, print, and download the PDF report.';
 
     $reportLockBannerHtml = <<<HTML
     <div class="mb-5 p-4 bg-rose-50 border-2 border-rose-300 rounded-3xl flex flex-wrap items-center justify-between gap-3 text-rose-900 shadow-card">
@@ -975,7 +1044,7 @@ if ($isReportLocked) {
             </span>
             <div>
                 <div class="text-sm font-extrabold text-rose-950 flex items-center gap-1.5">
-                    DIAGNOSTIC REPORT LOCKED <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-rose-200 text-rose-900">Protected</span>
+                    REPORT RESULT LOCKED <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-rose-200 text-rose-900">Result Entry Only</span>
                 </div>
                 <div class="text-xs text-rose-800">{$lockSubtext}</div>
             </div>
@@ -985,21 +1054,25 @@ if ($isReportLocked) {
 HTML;
 }
 
+$printLink = $previewLink . '&autoprint=1';
 $sidebarButtonsHtml = '';
-if ($isReportLocked && !$isAdmin) {
+if ($isReportLocked) {
+    $unlockBtnSidebar = $isAdmin
+        ? '<button type="submit" name="toggle_report_lock" value="unlock" class="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-700 font-bold text-xs border border-rose-300 shadow-2xs transition-all"><i class="fa-solid fa-lock-open mr-1 text-rose-600"></i> Unlock Report (Admin)</button>'
+        : '';
     $sidebarButtonsHtml = <<<HTML
     <div class="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-center space-y-1">
         <i class="fa-solid fa-lock text-rose-600 text-base"></i>
-        <div class="text-xs font-bold text-rose-900">Report is Locked</div>
-        <p class="text-[11px] text-rose-700">Only an Admin ID can unlock or edit results.</p>
+        <div class="text-xs font-bold text-rose-900">Result Entry Locked</div>
+        <p class="text-[11px] text-rose-700">Preview, PDF &amp; Print remain unlocked.</p>
     </div>
-    <a href="{$previewLink}" class="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all"><i class="fa-solid fa-file-medical"></i> View Report Preview &rarr;</a>
+    {$unlockBtnSidebar}
+    <a href="{$previewLink}" class="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all"><i class="fa-solid fa-file-medical"></i> View / PDF Report &rarr;</a>
+    <a href="{$printLink}" class="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-sm transition-all"><i class="fa-solid fa-print text-[#c2f13c]"></i> Print Report</a>
     <a href="/portals/archive.php" class="w-full flex items-center justify-center gap-2 px-4 py-1.5 rounded-xl text-slate-500 hover:text-slate-800 font-bold text-xs transition-all">Back to History</a>
 HTML;
 } else {
-    $unlockBtnSidebar = ($isReportLocked && $isAdmin)
-        ? '<button type="submit" name="toggle_report_lock" value="unlock" class="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-700 font-bold text-xs border border-rose-300 shadow-2xs transition-all"><i class="fa-solid fa-lock-open mr-1 text-rose-600"></i> Unlock Report (Admin)</button>'
-        : '<button type="submit" name="toggle_report_lock" value="lock" onclick="return confirm(\'Lock this report? Once locked, test results can only be unlocked or edited from an Admin ID.\');" class="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold text-xs border border-amber-300 shadow-2xs transition-all" title="Lock report once reviewed to prevent any modifications by employees"><i class="fa-solid fa-lock mr-1 text-amber-600"></i> Lock Report</button>';
+    $unlockBtnSidebar = '<button type="submit" name="toggle_report_lock" value="lock" onclick="return confirm(\'Lock this report? Result fields will be locked until unlocked by an Admin ID. Report viewing, PDF, and printing will remain available.\');" class="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold text-xs border border-amber-300 shadow-2xs transition-all" title="Lock result entry once reviewed"><i class="fa-solid fa-lock mr-1 text-amber-600"></i> Lock Report</button>';
 
     $sidebarButtonsHtml = <<<HTML
     <button type="submit" name="save_and_next" value="1" class="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all">{$saveAndNextBtnHtml}</button>
@@ -1016,8 +1089,12 @@ $headerLockAction = '';
 if ($isReportLocked && $isAdmin) {
     $headerLockAction = '<button type="submit" form="results-workspace" name="toggle_report_lock" value="unlock" class="btn btn-secondary text-xs font-bold text-rose-700 bg-rose-50 border-rose-300"><i class="fa-solid fa-lock-open mr-1"></i> Unlock Report</button>';
 } elseif (!$isReportLocked) {
-    $headerLockAction = '<button type="submit" form="results-workspace" name="toggle_report_lock" value="lock" onclick="return confirm(\'Lock this report? Once locked, test results can only be unlocked or edited from an Admin ID.\');" class="btn btn-secondary text-xs font-bold text-amber-800 bg-amber-50 border-amber-300" title="Lock report once reviewed"><i class="fa-solid fa-lock mr-1 text-amber-600"></i> Lock Report</button>';
+    $headerLockAction = '<button type="submit" form="results-workspace" name="toggle_report_lock" value="lock" onclick="return confirm(\'Lock this report? Result fields will be locked until unlocked by an Admin ID. Report viewing, PDF, and printing will remain available.\');" class="btn btn-secondary text-xs font-bold text-amber-800 bg-amber-50 border-amber-300" title="Lock result entry once reviewed"><i class="fa-solid fa-lock mr-1 text-amber-600"></i> Lock Report</button>';
 }
+
+$headerPreviewAction = $isReportLocked
+    ? '<a href="' . $previewLink . '" class="btn btn-secondary text-xs font-bold"><i class="fa-solid fa-file-medical mr-1 text-teal-600"></i> View / PDF / Print Report &rarr;</a>'
+    : '<button type="submit" form="results-workspace" name="goto_preview" value="1" class="btn btn-secondary text-xs"><i class="fa-solid fa-file-medical mr-1"></i> Save &amp; Preview Report &rarr;</button>';
 
 $content = workflow_stepper('results', $labNo, $entry['patient_id'] ?? null);
 $content .= page_header(
@@ -1025,13 +1102,14 @@ $content .= page_header(
     '',
     '<div class="flex items-center gap-2">' .
     $headerLockAction .
-    '<button type="submit" form="results-workspace" name="goto_preview" value="1" class="btn btn-secondary text-xs"><i class="fa-solid fa-file-medical mr-1"></i> Save &amp; Preview Report &rarr;</button>' .
+    $headerPreviewAction .
     '</div>'
 );
 $content .= $message;
 $content .= $patientFinishedBanner;
 $content .= $reportLockBannerHtml;
 
+$isReportLockedAttr = $isReportLocked ? '1' : '0';
 $content .= <<<HTML
 <style>
 .results-entry-table,
@@ -1049,7 +1127,7 @@ $content .= <<<HTML
     font-style: {$entryFontStyle} !important;
 }
 </style>
-<form method="post" id="results-workspace" data-results-entry data-is-cbc="{$isCbcAttr}" style="{$entryStyleAttr}">
+<form method="post" id="results-workspace" data-results-entry data-is-cbc="{$isCbcAttr}" data-report-locked="{$isReportLockedAttr}" style="{$entryStyleAttr}">
 <input type="hidden" name="lab_no" value="{$labNoSafe}">
 <input type="hidden" name="active_test" value="{$activeTestLabel}">
 <input type="hidden" name="jump_to_test" id="jump_to_test_input" value="">
@@ -1217,7 +1295,7 @@ HTML;
             <input type="hidden" name="results[{$imagingResId}][id]" value="{$imagingResId}">
             <input type="hidden" name="results[{$imagingResId}][show]" value="1">
             <input type="hidden" id="imaging-narrative-fontsize" name="results[{$imagingResId}][unit]" value="{$currentImagingFontSize}">
-            <input type="hidden" name="results[{$imagingResId}][range]" value="">
+            <input type="hidden" id="imaging-narrative-align" name="results[{$imagingResId}][range]" value="{$currentImagingAlign}">
             <input type="hidden" name="results[{$imagingResId}][flag]" value="">
 
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-1">
@@ -1261,6 +1339,22 @@ HTML;
                                 </button>
                             </div>
 
+                            <!-- Text Alignment: Left, Center, Right, Justify -->
+                            <div class="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs">
+                                <button type="button" data-align="left" onclick="setNarrativeAlignment('left')" class="align-btn px-2 py-1 text-xs text-slate-700 hover:bg-slate-100 rounded cursor-pointer" title="Align Left">
+                                    <i class="fa-solid fa-align-left"></i>
+                                </button>
+                                <button type="button" data-align="center" onclick="setNarrativeAlignment('center')" class="align-btn px-2 py-1 text-xs text-slate-700 hover:bg-slate-100 rounded border-x border-slate-200 cursor-pointer" title="Align Center">
+                                    <i class="fa-solid fa-align-center"></i>
+                                </button>
+                                <button type="button" data-align="right" onclick="setNarrativeAlignment('right')" class="align-btn px-2 py-1 text-xs text-slate-700 hover:bg-slate-100 rounded border-r border-slate-200 cursor-pointer" title="Align Right">
+                                    <i class="fa-solid fa-align-right"></i>
+                                </button>
+                                <button type="button" data-align="justify" onclick="setNarrativeAlignment('justify')" class="align-btn px-2 py-1 text-xs text-slate-700 hover:bg-slate-100 rounded cursor-pointer" title="Justify">
+                                    <i class="fa-solid fa-align-justify"></i>
+                                </button>
+                            </div>
+
                             <!-- Headings & Sizing -->
                             <div class="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs">
                                 <button type="button" onclick="formatNarrativeText('h1')" class="px-2 py-1 text-[11px] font-black text-slate-800 hover:bg-slate-100 rounded cursor-pointer" title="Large Heading / Title (# Title)">
@@ -1301,13 +1395,16 @@ HTML;
 
                     <!-- Print Font Size -->
                     <div class="flex items-center gap-1.5 text-xs">
-                        <span class="text-[10px] font-bold uppercase text-slate-500">Report Print Font:</span>
-                        <div class="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs">
-                            <button type="button" data-sz="13px" onclick="setNarrativeFontSize('13px')" class="sz-btn px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 rounded cursor-pointer">Small (13px)</button>
-                            <button type="button" data-sz="14px" onclick="setNarrativeFontSize('14px')" class="sz-btn px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 rounded border-x border-slate-200 cursor-pointer">Standard (14px)</button>
-                            <button type="button" data-sz="16px" onclick="setNarrativeFontSize('16px')" class="sz-btn px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 rounded cursor-pointer">Large (16px)</button>
-                            <button type="button" data-sz="18px" onclick="setNarrativeFontSize('18px')" class="sz-btn px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 rounded border-l border-slate-200 cursor-pointer">XL (18px)</button>
-                        </div>
+                        <label for="imaging-narrative-fontsize-select" class="text-[10px] font-bold uppercase text-slate-500">Report Print Font:</label>
+                        <select id="imaging-narrative-fontsize-select" onchange="setNarrativeFontSize(this.value)" class="rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 shadow-2xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-teal-500">
+                            <option value="12px">12px</option>
+                            <option value="13px">13px</option>
+                            <option value="14px">14px</option>
+                            <option value="15px">15px</option>
+                            <option value="16px">16px</option>
+                            <option value="17px">17px</option>
+                            <option value="18px">18px</option>
+                        </select>
                     </div>
                 </div>
 
@@ -1532,25 +1629,32 @@ HTML;
         HTML;
     }
 
-    $fieldsetOpen = ($isReportLocked && !$isAdmin) ? '<fieldset disabled style="border:none;margin:0;padding:0;min-width:0;" class="opacity-80">' : '';
-    $fieldsetClose = ($isReportLocked && !$isAdmin) ? '</fieldset>' : '';
+    $fieldsetOpen = $isReportLocked ? '<fieldset disabled style="border:none;margin:0;padding:0;min-width:0;" class="opacity-85">' : '';
+    $fieldsetClose = $isReportLocked ? '</fieldset>' : '';
 
     $bottomActionsHtml = '';
-    if ($isReportLocked && !$isAdmin) {
+    if ($isReportLocked) {
+        $bottomUnlockBtn = $isAdmin
+            ? '<button type="submit" name="toggle_report_lock" value="unlock" class="btn btn-secondary text-xs text-rose-700 bg-white border-rose-300 font-bold hover:bg-rose-50"><i class="fa-solid fa-lock-open mr-1 text-rose-600"></i> Unlock Report (Admin)</button>'
+            : '';
         $bottomActionsHtml = <<<HTML
         <div class="border-t border-slate-200 bg-rose-50/70 px-4 py-3 flex flex-wrap gap-2.5 items-center justify-between">
             <div class="flex items-center gap-2 text-xs font-bold text-rose-800">
-                <i class="fa-solid fa-lock text-rose-600"></i> Report Locked by {$reportLockedBy} — Editing is disabled. Only an Admin account can unlock or edit results.
+                <i class="fa-solid fa-lock text-rose-600"></i> Result Entry Locked by {$reportLockedBy} — You can still view, print, or download PDF freely.
             </div>
-            <a href="{$previewLink}" class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all">
-                <i class="fa-solid fa-file-medical"></i> View Final Report &rarr;
-            </a>
+            <div class="flex flex-wrap items-center gap-2">
+                {$bottomUnlockBtn}
+                <a href="{$previewLink}" class="btn btn-secondary text-xs font-bold py-2.5 px-4">
+                    <i class="fa-solid fa-file-medical mr-1 text-teal-600"></i> View / PDF Report
+                </a>
+                <a href="{$printLink}" class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all">
+                    <i class="fa-solid fa-print"></i> Print Report &rarr;
+                </a>
+            </div>
         </div>
 HTML;
     } else {
-        $bottomLockBtn = (!$isReportLocked)
-            ? '<button type="submit" name="toggle_report_lock" value="lock" onclick="return confirm(\'Lock this report? Once locked, test results can only be unlocked or edited from an Admin ID.\');" class="btn btn-secondary text-xs text-amber-900 bg-amber-50 border-amber-300 font-bold hover:bg-amber-100" title="Lock report once reviewed to prevent changes by employees"><i class="fa-solid fa-lock mr-1 text-amber-600"></i> Lock Report</button>'
-            : '<button type="submit" name="toggle_report_lock" value="unlock" class="btn btn-secondary text-xs text-rose-700 bg-white border-rose-300 font-bold hover:bg-rose-50"><i class="fa-solid fa-lock-open mr-1 text-rose-600"></i> Unlock Report (Admin)</button>';
+        $bottomLockBtn = '<button type="submit" name="toggle_report_lock" value="lock" onclick="return confirm(\'Lock this report? Result fields will be locked until unlocked by an Admin ID. Report viewing, PDF, and printing will remain available.\');" class="btn btn-secondary text-xs text-amber-900 bg-amber-50 border-amber-300 font-bold hover:bg-amber-100" title="Lock result entry once reviewed"><i class="fa-solid fa-lock mr-1 text-amber-600"></i> Lock Report</button>';
 
         $bottomActionsHtml = <<<HTML
         <div class="border-t border-slate-200 bg-slate-50 px-4 py-3 flex flex-wrap gap-2.5 items-center justify-between">
@@ -1900,25 +2004,32 @@ window.focusPatientSearch = function() {
         autoSaveTimer = setTimeout(doAutoSave, 400);
     }
 
-    form.querySelectorAll('input, select, textarea').forEach(el => {
-        if (el.type === 'hidden' && el.name !== 'test_methodology') return;
-        el.addEventListener('change', queueAutoSave);
-        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-            el.addEventListener('blur', queueAutoSave);
-        }
-    });
+    const isLocked = form.getAttribute('data-report-locked') === '1';
 
-    document.querySelectorAll('a[href*="/portals/reports/preview.php"]').forEach(link => {
-        link.addEventListener('click', function(e) {
-            e.preventDefault();
-            const input = document.createElement('input');
-            input.type = 'hidden';
-            input.name = 'goto_preview';
-            input.value = '1';
-            form.appendChild(input);
-            form.submit();
+    if (!isLocked) {
+        form.querySelectorAll('input, select, textarea').forEach(el => {
+            if (el.type === 'hidden' && el.name !== 'test_methodology') return;
+            el.addEventListener('change', queueAutoSave);
+            if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+                el.addEventListener('blur', queueAutoSave);
+            }
         });
-    });
+
+        document.querySelectorAll('a[href*="/portals/reports/preview.php"]').forEach(link => {
+            link.addEventListener('click', function(e) {
+                e.preventDefault();
+                const input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = 'goto_preview';
+                input.value = '1';
+                form.appendChild(input);
+                form.submit();
+            });
+        });
+    } else if (statusEl) {
+        statusEl.innerHTML = '<i class="fa-solid fa-lock text-rose-500 mr-1.5"></i> Result fields locked';
+        statusEl.className = 'inline-flex items-center text-[11px] font-semibold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-xl border border-rose-200';
+    }
 })();
 </script>
 SCRIPT;
@@ -1976,6 +2087,7 @@ function setNarrativeFontSize(sz) {
     const ta = document.getElementById('imaging-narrative-textarea');
     const hiddenInput = document.getElementById('imaging-narrative-fontsize');
     const previewContent = document.getElementById('narrative-live-preview-content');
+    const selectEl = document.getElementById('imaging-narrative-fontsize-select');
     if (ta) {
         ta.style.fontSize = sz;
     }
@@ -1985,13 +2097,25 @@ function setNarrativeFontSize(sz) {
     if (previewContent) {
         previewContent.style.fontSize = sz;
     }
-    document.querySelectorAll('.sz-btn').forEach(btn => {
-        if (btn.getAttribute('data-sz') === sz) {
-            btn.classList.add('bg-teal-50', 'text-teal-800', 'font-bold');
-            btn.classList.remove('text-slate-600');
+    if (selectEl) {
+        selectEl.value = sz;
+    }
+}
+
+function setNarrativeAlignment(align) {
+    const ta = document.getElementById('imaging-narrative-textarea');
+    const hiddenInput = document.getElementById('imaging-narrative-align');
+    const previewContent = document.getElementById('narrative-live-preview-content');
+    if (ta) ta.style.textAlign = align;
+    if (hiddenInput) hiddenInput.value = align;
+    if (previewContent) previewContent.style.textAlign = align;
+    document.querySelectorAll('.align-btn').forEach(btn => {
+        if (btn.getAttribute('data-align') === align) {
+            btn.classList.add('bg-teal-100', 'text-teal-900', 'font-bold');
+            btn.classList.remove('text-slate-700');
         } else {
-            btn.classList.remove('bg-teal-50', 'text-teal-800', 'font-bold');
-            btn.classList.add('text-slate-600');
+            btn.classList.remove('bg-teal-100', 'text-teal-900', 'font-bold');
+            btn.classList.add('text-slate-700');
         }
     });
 }
@@ -2101,6 +2225,8 @@ function switchNarrativeView(mode) {
             previewContent.innerHTML = parseNarrativeMarkdownClient(ta.value);
             const currentSz = document.getElementById('imaging-narrative-fontsize')?.value || '14px';
             previewContent.style.fontSize = currentSz;
+            const currentAlign = document.getElementById('imaging-narrative-align')?.value || 'left';
+            previewContent.style.textAlign = currentAlign;
         }
         if (editContainer) editContainer.classList.add('hidden');
         if (prevContainer) prevContainer.classList.remove('hidden');
@@ -2496,7 +2622,9 @@ function renderPageGroupingGrid() {
         byPage[p] = [];
     }
     groupingData.forEach((t) => {
-        const p = parseInt(t.page) || 1;
+        const rawP = parseInt(t.page, 10);
+        const p = Number.isNaN(rawP) ? 1 : rawP;
+        if (p === 0) return;
         if (!byPage[p]) byPage[p] = [];
         byPage[p].push(t);
     });
@@ -2533,6 +2661,7 @@ function renderPageGroupingGrid() {
                             </select>
                             <button type="button" class="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-indigo-600 rounded cursor-pointer" onclick="shiftTestOrder('${escapeJsModal(t.name)}', -1)" title="Move up"><i class="fa-solid fa-chevron-up text-[9px]"></i></button>
                             <button type="button" class="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-indigo-600 rounded cursor-pointer" onclick="shiftTestOrder('${escapeJsModal(t.name)}', 1)" title="Move down"><i class="fa-solid fa-chevron-down text-[9px]"></i></button>
+                            <button type="button" class="w-5 h-5 flex items-center justify-center text-rose-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer" onclick="moveTestToPage('${escapeJsModal(t.name)}', 0)" title="Remove from report preview &amp; print"><i class="fa-solid fa-xmark text-[10px]"></i></button>
                         </div>
                     </div>
                 `;
@@ -2560,6 +2689,19 @@ function renderPageGroupingGrid() {
         `;
     }
     html += '</div>';
+    const hiddenTests = groupingData.filter(t => t.page === 0);
+    if (hiddenTests.length > 0) {
+        html += `<div class="mt-4 p-3 rounded-2xl bg-rose-50/70 border border-rose-200">
+            <div class="text-xs font-extrabold text-rose-800 mb-2"><i class="fa-solid fa-eye-slash mr-1"></i> Removed from Report (${hiddenTests.length}) — not deleted from database</div>
+            <div class="flex flex-wrap gap-2">`;
+        hiddenTests.forEach(t => {
+            html += `<div class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white border border-rose-200 text-xs font-bold text-slate-700">
+                <span>${escapeHtmlModal(t.name)}</span>
+                <button type="button" onclick="moveTestToPage('${escapeJsModal(t.name)}', 1)" class="text-[11px] font-bold text-teal-700 hover:underline cursor-pointer">Restore</button>
+            </div>`;
+        });
+        html += '</div></div>';
+    }
     container.innerHTML = html;
 
     const summaryEl = document.getElementById('modal-grouping-summary');
@@ -2615,14 +2757,17 @@ function removeEmptyPage(pageNo) {
 
 function pageGroupingAction(action) {
     if (action === 'one_per_page') {
-        groupingData.forEach((t, i) => {
-            t.page = i + 1;
+        let pIdx = 1;
+        groupingData.forEach((t) => {
+            if (parseInt(t.page, 10) === 0) return;
+            t.page = pIdx++;
         });
-        groupingMaxPage = Math.max(4, groupingData.length);
+        groupingMaxPage = Math.max(4, pIdx - 1);
     } else if (action === 'by_dept') {
         const depts = {};
         let currentP = 1;
         groupingData.forEach((t) => {
+            if (parseInt(t.page, 10) === 0) return;
             const d = t.department || 'General';
             if (!depts[d]) {
                 depts[d] = currentP++;
@@ -2632,6 +2777,7 @@ function pageGroupingAction(action) {
         groupingMaxPage = Math.max(4, currentP - 1);
     } else if (action === 'combine_all') {
         groupingData.forEach((t) => {
+            if (parseInt(t.page, 10) === 0) return;
             t.page = 1;
         });
         groupingMaxPage = Math.max(4, 1);
@@ -2893,6 +3039,10 @@ document.addEventListener('DOMContentLoaded', function() {
         const hiddenSz = document.getElementById('imaging-narrative-fontsize');
         const defaultSz = hiddenSz && hiddenSz.value ? hiddenSz.value : '14px';
         setNarrativeFontSize(defaultSz);
+
+        const hiddenAlign = document.getElementById('imaging-narrative-align');
+        const defaultAlign = hiddenAlign && hiddenAlign.value ? hiddenAlign.value : 'left';
+        setNarrativeAlignment(defaultAlign);
     }
 
     // Auto check/uncheck row state when user enters result value

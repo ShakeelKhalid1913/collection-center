@@ -16,7 +16,7 @@ if ($scanNo !== '') {
     $scan = result_repo()->findImagingScan($scanNo);
 }
 if (!$scan && $labNo !== '') {
-    $scan = db()->fetchOne("SELECT * FROM imaging_scans WHERE lab_no = :lab_no ORDER BY id DESC LIMIT 1", ['lab_no' => $labNo]);
+    $scan = db()->fetchOne("SELECT * FROM imaging_scans WHERE lab_no = :lab_no AND organization_id = :org ORDER BY id DESC LIMIT 1", ['lab_no' => $labNo, 'org' => $orgId]);
 }
 
 if (!$scan) {
@@ -41,10 +41,10 @@ $patientId = (string)($scan['patient_id'] ?? '');
 
 $patient = null;
 if ($patientId !== '') {
-    $patient = patient_repo()->findById($patientId);
+    $patient = patient_repo()->findById($patientId, $orgId);
 }
 if (!$patient && $patientName !== '') {
-    $patient = db()->fetchOne("SELECT * FROM patients WHERE full_name = :p LIMIT 1", ['p' => $patientName]);
+    $patient = db()->fetchOne("SELECT * FROM patients WHERE full_name = :p AND organization_id = :org LIMIT 1", ['p' => $patientName, 'org' => $orgId]);
 }
 
 $age = !empty($patient['age']) ? $patient['age'] . ' Y' : '—';

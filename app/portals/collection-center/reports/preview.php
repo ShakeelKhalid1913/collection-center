@@ -65,7 +65,8 @@ $content .= <<<HTML
     </form>
 </div>
 HTML;
-$content .= report_actions($ctx['patient']['phone'] ?? '', $previewUrl, 'report-' . ($labNo !== '' ? $labNo : 'preview'), $format);
+$pdfFilename = build_report_pdf_filename($ctx['patient'] ?? [], $ctx['entry'] ?? null, $labNo);
+$content .= report_actions($ctx['patient']['phone'] ?? '', $previewUrl, $pdfFilename, $format);
 $content .= '<div class="mt-6 no-print flex flex-wrap gap-2">' .
     btn_secondary('/portals/receipts.php?lab_no=' . urlencode((string)($ctx['entry']['lab_no'] ?? '')), 'Receipt') .
     btn_secondary('/portals/branding.php', 'Edit header / footer') .

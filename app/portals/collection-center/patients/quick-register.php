@@ -10,8 +10,11 @@ $message = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $fullName = trim($_POST['full_name'] ?? '');
+    $catalog = resolve_catalog_from_post($_POST);
     if ($fullName === '') {
         $message = flash_error('Patient full name is required.');
+    } elseif (trim((string)($catalog['tests'] ?? '')) === '') {
+        $message = flash_error('Please select at least one test before saving.');
     } else {
         $typedDoc = trim($_POST['doctor'] ?? '');
         $selectedDoc = resolve_doctor_name($_POST['doctor_id'] ?? '');
@@ -55,12 +58,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$patientRes['success']) {
             $message = flash_error('Could not save patient.');
         } else {
-            $catalog = resolve_catalog_from_post($_POST);
-
             $labRes = lab_repo()->create([
                 'patient_id' => $patientRes['id'],
                 'patient_name' => $fullName,
-                'tests' => $catalog['tests'],
+                'tests' => $catalog['selected'] ?? $catalog['tests'],
                 'doctor' => $doctor,
                 'route' => $route,
                 'priority' => $_POST['priority'] ?? 'Normal',

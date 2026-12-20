@@ -37,9 +37,68 @@ function report_meta_cell(string $label, string $value, bool $strong = false, bo
  *
  * @param 'report'|'bill' $context Reserved; header fields stay identical on both documents.
  */
+/**
+ * Resolve the staff member who originally created/booked a lab entry.
+ * Never falls back to the currently viewing user.
+ */
+function resolve_entry_creator_name(?array $entry): string
+{
+    if (!$entry) {
+        return '—';
+    }
+
+    $raw = trim((string)($entry['created_by'] ?? ''));
+    if ($raw !== '') {
+        // If a user ID was stored instead of display name, resolve it from users table
+        try {
+            $u = db()->fetchOne("SELECT name, email FROM users WHERE id = :id LIMIT 1", ['id' => $raw]);
+            if ($u) {
+                $uName = trim((string)($u['name'] ?? $u['email'] ?? ''));
+                if ($uName !== '') {
+                    return $uName;
+                }
+            }
+        } catch (\Throwable $ignored) {}
+        return $raw;
+    }
+
+    // Fallback for older records created before created_by was populated: check audit_logs
+    $labNo = trim((string)($entry['lab_no'] ?? ''));
+    $orgId = trim((string)($entry['organization_id'] ?? ''));
+    if ($labNo !== '') {
+        try {
+            $sql = "SELECT user_name, user_id FROM audit_logs
+                    WHERE entity_type = 'lab_entries' AND entity_id = :lab_no
+                      AND action IN ('CREATE_ENTRY', 'PROCESS_PAYMENT')";
+            $params = ['lab_no' => $labNo];
+            if ($orgId !== '') {
+                $sql .= " AND organization_id = :org";
+                $params['org'] = $orgId;
+            }
+            $sql .= " ORDER BY CASE WHEN action = 'CREATE_ENTRY' THEN 0 ELSE 1 END, created_at ASC LIMIT 1";
+            $log = db()->fetchOne($sql, $params);
+            if ($log) {
+                $logName = trim((string)($log['user_name'] ?? ''));
+                if ($logName !== '' && strcasecmp($logName, 'System') !== 0) {
+                    return $logName;
+                }
+                $logUid = trim((string)($log['user_id'] ?? ''));
+                if ($logUid !== '') {
+                    $u = db()->fetchOne("SELECT name, email FROM users WHERE id = :id LIMIT 1", ['id' => $logUid]);
+                    if ($u && !empty($u['name'])) {
+                        return trim((string)$u['name']);
+                    }
+                }
+            }
+        } catch (\Throwable $ignored) {}
+    }
+
+    return '—';
+}
+
 function build_patient_document_meta(array $patient, ?array $entry, string $context = 'report'): string
 {
-    unset($context);
+    $isBillContext = ($context === 'bill');
     $mrNo = (string)($patient['id'] ?? ($entry['patient_id'] ?? '—'));
     $pname = (string)($patient['name'] ?? ($entry['patient_name'] ?? '—'));
     $fhName = trim((string)($patient['relation_of'] ?? ''));
@@ -57,11 +116,20 @@ function build_patient_document_meta(array $patient, ?array $entry, string $cont
     $labNo = (string)($entry['lab_no'] ?? '');
     $labNoDisplay = $labNo !== '' ? $labNo : '—';
     $registeredAt = trim((string)($entry['branch'] ?? ''));
-    $receivedOn = format_datetime_report($entry['created_at'] ?? null);
-    $registeredOn = format_datetime_report($entry['created_at'] ?? null);
-    $reportedOn = format_datetime_report(
-        $entry['reported_at'] ?? $entry['updated_at'] ?? $entry['created_at'] ?? null
-    );
+    $regIso = $entry['created_at'] ?? null;
+    $recIso = $entry['received_at'] ?? $entry['transit_updated_at'] ?? $entry['created_at'] ?? null;
+    $repIso = $entry['reported_at'] ?? $entry['updated_at'] ?? null;
+
+    $regTs = $regIso ? strtotime((string)$regIso) : time();
+    $recTs = $recIso ? strtotime((string)$recIso) : $regTs;
+    $repTs = $repIso ? strtotime((string)$repIso) : time();
+    if ($recTs >= $repTs) {
+        $recTs = $repTs - 600;
+    }
+
+    $receivedOn = date('d-M-Y g:i A', $recTs);
+    $registeredOn = format_datetime_report($regIso);
+    $reportedOn = date('d-M-Y g:i A', $repTs);
 
     $patientDoctor = trim((string)($patient['referring_doctor'] ?? ''));
     if ($patientDoctor === '' || preg_match('/^walk[- ]*in|^self$/i', $patientDoctor)) {
@@ -93,7 +161,9 @@ function build_patient_document_meta(array $patient, ?array $entry, string $cont
         . report_meta_cell('Registered at', $registeredAt !== '' ? $registeredAt : '—')
         . report_meta_cell('Received on', $receivedOn)
         . report_meta_cell('Registered On', $registeredOn)
-        . report_meta_cell('Reported On', $reportedOn);
+        . (!$isBillContext
+            ? report_meta_cell('Reported On', $reportedOn)
+            : report_meta_cell('Prepared By', resolve_entry_creator_name($entry)));
 
     if ($cnic !== '') {
         $metaCells .= report_meta_cell('CNIC', $cnic, false, true);
@@ -225,34 +295,24 @@ function supported_document_font_sizes(): array
             'line_height' => '1.30',
         ],
         'normal' => [
-            'name' => 'Normal (14.5px / Crisp Default)',
-            'size' => '14.5px',
+            'name' => 'Normal (13.5px / Clean Standard)',
+            'size' => '13.5px',
             'line_height' => '1.34',
         ],
         'base' => [
-            'name' => 'Base (14.5px / Crisp Default)',
-            'size' => '14.5px',
+            'name' => 'Base (14px / Crisp Default)',
+            'size' => '14px',
             'line_height' => '1.34',
         ],
         'standard' => [
-            'name' => 'Standard (15px / Enhanced Readable)',
-            'size' => '15px',
+            'name' => 'Standard (14.5px / Enhanced Readable)',
+            'size' => '14.5px',
             'line_height' => '1.36',
         ],
         'medium' => [
-            'name' => 'Medium (15.5px / Enhanced Visibility)',
-            'size' => '15.5px',
+            'name' => 'Medium (15px / Enhanced Visibility)',
+            'size' => '15px',
             'line_height' => '1.38',
-        ],
-        'large' => [
-            'name' => 'Large (16.5px / Large Report)',
-            'size' => '16.5px',
-            'line_height' => '1.42',
-        ],
-        'xlarge' => [
-            'name' => 'Extra Large (17.5px / High Contrast)',
-            'size' => '17.5px',
-            'line_height' => '1.46',
         ],
     ];
 }
@@ -305,11 +365,12 @@ function branding_settings(?string $orgId = null): array
         'bill_font' => (string)($set['bill_font'] ?? 'times_bold_italic'),
         'report_font_size' => (string)($set['report_font_size'] ?? 'normal'),
         'bill_font_size' => (string)($set['bill_font_size'] ?? 'normal'),
+        'graph_font' => (string)($set['graph_font'] ?? 'arial'),
+        'graph_font_size' => (string)($set['graph_font_size'] ?? 'normal'),
         'report_param_size' => (string)($set['report_param_size'] ?? '15px'),
         'report_param_weight' => (string)($set['report_param_weight'] ?? '700'),
         'show_single_test_headers' => !empty($set['show_single_test_headers']),
         'hide_pending_tests' => !isset($set['hide_pending_tests']) || !empty($set['hide_pending_tests']),
-        'report_heading_title' => (string)($set['report_heading_title'] ?? 'DIAGNOSTIC REPORT'),
         'hide_report_title_bar' => !empty($set['hide_report_title_bar']),
     ];
 }
@@ -466,7 +527,6 @@ function save_branding_request(string $orgId): array
         'report_param_weight' => $_POST['report_param_weight'] ?? '700',
         'show_single_test_headers' => !empty($_POST['show_single_test_headers']),
         'hide_pending_tests' => !empty($_POST['hide_pending_tests']),
-        'report_heading_title' => trim((string)($_POST['report_heading_title'] ?? 'DIAGNOSTIC REPORT')),
         'hide_report_title_bar' => !empty($_POST['hide_report_title_bar']),
     ], $orgId);
 
@@ -767,7 +827,8 @@ function branding_footer_image_field(array $settings): string
  */
 function load_document_context(?string $labNo, ?string $orgId = null): array
 {
-    $entry = ($labNo !== null && $labNo !== '') ? lab_repo()->findByLabNo($labNo) : null;
+    $effectiveOrg = $orgId ?: current_org_id();
+    $entry = ($labNo !== null && $labNo !== '') ? lab_repo()->findByLabNo($labNo, $effectiveOrg) : null;
 
     if (!$entry) {
         if ($labNo !== null && $labNo !== '') {
@@ -820,9 +881,9 @@ function load_document_context(?string $labNo, ?string $orgId = null): array
     ];
 
     if ($entry) {
-        $patient['name'] = $entry['patient_name'] ?? '—';
+        $patient['name'] = format_patient_name('', (string)($entry['patient_name'] ?? '—'));
         $patient['id'] = $entry['patient_id'] ?? '';
-        $p = patient_repo()->findById((string)($entry['patient_id'] ?? ''));
+        $p = patient_repo()->findById((string)($entry['patient_id'] ?? ''), $entryOrgId);
         if (!$p && !empty($entry['patient_name'])) {
             $matches = patient_repo()->search((string)$entry['patient_name'], $settings['organization_id'] ?? 'ORG-001');
             if (!empty($matches)) {
@@ -832,7 +893,7 @@ function load_document_context(?string $labNo, ?string $orgId = null): array
         if ($p) {
             $patient = [
                 'id' => $p['patient_no'] ?? $p['id'] ?? '',
-                'name' => trim(($p['title'] ?? '') . ' ' . ($p['full_name'] ?? '')),
+                'name' => format_patient_name((string)($p['title'] ?? ''), (string)($p['full_name'] ?? '')),
                 'title' => $p['title'] ?? '',
                 'age' => (string)($p['age'] ?? ''),
                 'gender' => $p['gender'] ?? '',
@@ -855,15 +916,36 @@ function load_document_context(?string $labNo, ?string $orgId = null): array
 
     if ($entry) {
         $labNo = (string)$entry['lab_no'];
-        $results = result_repo()->ensureResultsInitialized(
-            $labNo,
-            (string)($entry['tests'] ?? ''),
-            (string)($patient['name'] ?? ''),
-            $settings['organization_id'] ?? 'ORG-001'
-        );
+        $docOrgId = $entryOrgId !== '' ? $entryOrgId : ($settings['organization_id'] ?? 'ORG-001');
+        // Report view is read-only: never create, delete, or auto-fill result rows here.
+        ensure_graph_catalog_ready();
+        $results = result_repo()->getResultsByLabNo($labNo, $docOrgId);
+
+        // Populate distinct sample received_at and result verified_at timestamps for report metadata
+        if (empty($entry['received_at'])) {
+            $sampleRow = db()->fetchOne(
+                "SELECT received_at FROM samples WHERE lab_no = :lab_no AND organization_id = :org AND received_at IS NOT NULL AND received_at != '' ORDER BY created_at DESC LIMIT 1",
+                ['lab_no' => $labNo, 'org' => $entryOrgId]
+            );
+            if (!empty($sampleRow['received_at'])) {
+                $entry['received_at'] = (string)$sampleRow['received_at'];
+            }
+        }
+        if (empty($entry['reported_at'])) {
+            $latestVerifiedAt = null;
+            foreach ($results as $r) {
+                $vAt = trim((string)($r['verified_at'] ?? ''));
+                if ($vAt !== '' && ($latestVerifiedAt === null || strcmp($vAt, $latestVerifiedAt) > 0)) {
+                    $latestVerifiedAt = $vAt;
+                }
+            }
+            if ($latestVerifiedAt !== null) {
+                $entry['reported_at'] = $latestVerifiedAt;
+            }
+        }
 
         $hidePending = !isset($settings['hide_pending_tests']) || !empty($settings['hide_pending_tests']);
-        $allBookedTests = array_values(array_filter(array_map('trim', explode(',', (string)($entry['tests'] ?? '')))));
+        $allBookedTests = split_tests_string((string)($entry['tests'] ?? ''), $docOrgId);
 
         // Identify tests that have at least one explicitly entered result value (not empty, not dash, not 'pending')
         foreach ($results as $r) {
@@ -887,7 +969,7 @@ function load_document_context(?string $labNo, ?string $orgId = null): array
         $testMethodologies = [];
         $testCatalogMeta = [];
         foreach ($testTitles as $tt) {
-            $tObj = test_repo()->findByCode($tt, $settings['organization_id'] ?? 'ORG-001');
+            $tObj = test_repo()->findByCode($tt, $docOrgId);
             $testCatalogMeta[$tt] = $tObj;
             if ($tObj && !empty($tObj['methodology'])) {
                 $testMethodologies[$tt] = trim((string)$tObj['methodology']);
@@ -898,8 +980,11 @@ function load_document_context(?string $labNo, ?string $orgId = null): array
             if (($r['value'] ?? '') === '' && ($r['parameter'] ?? '') === '') {
                 continue;
             }
-            // Skip parameters the lab unchecked (Show = off)
+            // Skip parameters the lab unchecked (Show = off) or tests hidden from report (print_page = 0)
             if (isset($r['is_visible']) && (int)$r['is_visible'] === 0) {
+                continue;
+            }
+            if (isset($r['print_page']) && (int)$r['print_page'] === 0) {
                 continue;
             }
             $tTitle = $r['test'] ?? '';
@@ -917,21 +1002,20 @@ function load_document_context(?string $labNo, ?string $orgId = null): array
             $isMicro = $deptInfo['is_microbiology'];
             $hasRef = $deptInfo['has_reference_ranges'];
 
-            $refRange = $hasRef ? (($r['reference_range'] ?: ($r['normal_value'] ?? '')) ?: ($tObj['reference_value'] ?? $tObj['normal_value'] ?? $tObj['normal_range'] ?? '—')) : '';
+            $hasRowRef = array_key_exists('reference_range', $r) && $r['reference_range'] !== null;
+            if (!$hasRef) {
+                $refRange = '';
+            } elseif ($hasRowRef) {
+                $refRange = trim((string)$r['reference_range']);
+            } else {
+                $refRange = trim((string)($tObj['reference_value'] ?? $tObj['normal_value'] ?? $tObj['normal_range'] ?? ''));
+            }
+            if (preg_match('/\b(uce|urine complete|urine c\/e|urine ce)\b/i', $tTitle)) {
+                $refRange = '—';
+            }
             $isCbcDoc = (bool)preg_match('/\b(cbc|complete blood|haematology|hematology)\b/i', $tTitle);
             $hasNumRange = preg_match('/^[0-9]/', $refRange) || preg_match('/[0-9]+\s*[\-–]\s*[0-9]+/', $refRange);
             $isScreening = !$isCbcDoc && !$hasNumRange && (bool)preg_match('/hiv|hbsag|hcv|vdrl|tpha|pylori|malaria|\bmp\b|screening|serology/i', $tTitle . ' ' . $paramName);
-
-            // For screening tests like HIV, HBsAg, HCV, VDRL, H. Pylori, MP (Malaria):
-            // Reference range must always be 'Negative', and default result is 'Negative'
-            if ($isScreening) {
-                if ($refRange === '' || $refRange === '—' || strcasecmp($refRange, 'non reactive') === 0 || strcasecmp($refRange, 'non-reactive') === 0) {
-                    $refRange = 'Negative';
-                }
-                if ($rawVal === '' || strcasecmp($rawVal, 'pending') === 0 || strcasecmp($rawVal, 'done') === 0 || strcasecmp($rawVal, 'non reactive') === 0 || strcasecmp($rawVal, 'non-reactive') === 0) {
-                    $rawVal = 'Negative';
-                }
-            }
 
             $hasExplicitValue = ($rawVal !== '' && $rawVal !== '-' && $rawVal !== '—' && strcasecmp($rawVal, 'pending') !== 0);
 
@@ -974,20 +1058,21 @@ function load_document_context(?string $labNo, ?string $orgId = null): array
                 'section' => ($pCount === 0) ? '' : ($r['section'] ?? ''),
                 'test' => $paramName,
                 'result' => $resVal,
-                'unit' => ($hasRef && ($r['unit'] !== '' && $r['unit'] !== '—')) ? $r['unit'] : ($hasRef ? ($tObj['unit'] ?? '—') : ''),
-                'range' => $refRange,
+                'unit' => $isImaging ? (string)($r['unit'] ?? '') : (($hasRef && ($r['unit'] !== '' && $r['unit'] !== '—')) ? $r['unit'] : ($hasRef ? ($tObj['unit'] ?? '—') : '')),
+                'range' => $isImaging ? (string)($r['reference_range'] ?? 'left') : $refRange,
                 'sub_table' => ($pCount === 0) ? '' : ($r['sub_table'] ?? ''),
                 'result_note' => ($pCount === 0) ? '' : ($r['result_note'] ?? ''),
                 'methodology' => $testMethodologies[$tTitle] ?? '',
                 'flag' => $r['flag'] ?? '',
                 'print_page' => max(1, (int)($r['print_page'] ?? 1)),
+                'show_graph' => $tObj !== null && isset($tObj['show_graph']) && (int)$tObj['show_graph'] === 1,
                 'is_imaging' => $isImaging,
                 'is_microbiology' => $isMicro,
             ];
         }
 
         if ($lines === [] && !$hidePending) {
-            $tests = array_filter(array_map('trim', explode(',', (string)($entry['tests'] ?? ''))));
+            $tests = split_tests_string((string)($entry['tests'] ?? ''), $docOrgId);
             foreach ($tests as $tName) {
                 $meta = null;
                 foreach (mock('mock_tests') as $t) {
@@ -1004,14 +1089,12 @@ function load_document_context(?string $labNo, ?string $orgId = null): array
                 $isMicro = $deptInfo['is_microbiology'];
                 $hasRef = $deptInfo['has_reference_ranges'];
 
-                $fallbackRange = $hasRef ? ($meta['range'] ?? '—') : '';
+                $fallbackRange = $hasRef ? (string)($meta['range'] ?? '') : '';
                 $fallbackRes = 'Pending';
-                $isCbcFallback = (bool)preg_match('/\b(cbc|complete blood|haematology|hematology)\b/i', $tName);
-                if (!$isCbcFallback && preg_match('/hiv|hbsag|hcv|vdrl|tpha|pylori|malaria|\bmp\b|screening|serology/i', $tName)) {
-                    $fallbackRange = 'Negative';
+                if (preg_match('/negative/i', $fallbackRange)) {
                     $fallbackRes = 'Negative';
-                } elseif (preg_match('/negative/i', $fallbackRange)) {
-                    $fallbackRes = 'Negative';
+                } elseif (preg_match('/non[\s-]*reactive/i', $fallbackRange)) {
+                    $fallbackRes = 'Non-Reactive';
                 } elseif (preg_match('/done/i', $fallbackRange)) {
                     $fallbackRes = $fallbackRange;
                 }
@@ -1040,7 +1123,7 @@ function load_document_context(?string $labNo, ?string $orgId = null): array
     // Determine department title + specimen
     $specimen = '';
     if ($deptHint === '' && $entry) {
-        $tests = array_filter(array_map('trim', explode(',', (string)($entry['tests'] ?? ''))));
+        $tests = split_tests_string((string)($entry['tests'] ?? ''), $entryOrgId);
         foreach ($tests as $tName) {
             foreach (mock('mock_tests') as $t) {
                 if (strcasecmp($t['name'], $tName) === 0 || strcasecmp($t['code'], $tName) === 0) {
@@ -1052,7 +1135,7 @@ function load_document_context(?string $labNo, ?string $orgId = null): array
         }
     }
     if ($specimen === '' && $entry) {
-        $tests = array_filter(array_map('trim', explode(',', (string)($entry['tests'] ?? ''))));
+        $tests = split_tests_string((string)($entry['tests'] ?? ''), $entryOrgId);
         foreach ($tests as $tName) {
             foreach (mock('mock_tests') as $t) {
                 if (strcasecmp($t['name'], $tName) === 0 || strcasecmp($t['code'], $tName) === 0) {
@@ -1137,6 +1220,123 @@ function render_letterhead_image(array $settings): string
     $url = e($settings['header_image_url']);
     $alt = e(($settings['name'] ?? 'Lab') . ' header');
     return '<div class="lab-letterhead-image"><img src="' . $url . '" alt="' . $alt . '" class="lab-letterhead-image__img"></div>';
+}
+
+function render_standard_fixed_header(array $settings): string
+{
+    $letterhead = render_letterhead_image($settings);
+    $logoImg = brand_logo('brand-logo brand-logo--report');
+    $imgPos = \App\Repositories\SettingRepository::normalizeHeaderImagePosition(
+        (string)($settings['header_image_position'] ?? 'left')
+    );
+
+    $layout = $settings['header_layout'] ?? null;
+    if (is_string($layout) && $layout !== '') {
+        $layout = json_decode($layout, true);
+    }
+
+    if (is_array($layout) && (!empty($layout['logo']) || isset($layout['canvas_h']))) {
+        $canvasH = max(120, min(350, (int)($layout['canvas_h'] ?? 150)));
+        $logoConf = $layout['logo'] ?? [];
+        $logoXPct = isset($logoConf['x_pct']) ? (float)$logoConf['x_pct'] : round(((float)($logoConf['x'] ?? 15) / 760) * 100, 2);
+        $logoY = max(0, (int)($logoConf['y'] ?? 10));
+        $logoW = max(50, min(760, (int)($logoConf['w'] ?? 240)));
+        $logoH = max(20, min(300, (int)($logoConf['h'] ?? 70)));
+
+        $logoInner = $letterhead !== ''
+            ? $letterhead
+            : '<div class="lab-report__mark lab-report__mark--logo" style="width:100%;height:100%;display:flex;align-items:center;">' . $logoImg . '</div>';
+
+        return '<div class="lab-report__top lab-report__top--custom" style="height:' . $canvasH . 'px;min-height:' . $canvasH . 'px;">'
+            . '<div class="lab-report__banner lab-report__banner--custom" style="left:' . $logoXPct . '%;top:' . $logoY . 'px;width:' . $logoW . 'px;height:' . $logoH . 'px;">'
+            . $logoInner
+            . '</div>'
+            . '</div>';
+    }
+
+    if ($letterhead !== '') {
+        return '<div class="lab-report__top lab-report__top--banner lab-report__top--img-' . e($imgPos) . '" style="min-height:80px;">'
+            . '<div class="lab-report__banner">' . $letterhead . '</div>'
+            . '</div>';
+    }
+
+    return '<div class="lab-report__top lab-report__top--img-' . e($imgPos) . '" style="min-height:55px;">'
+        . '<div class="lab-report__letterhead">'
+        . '<div class="lab-report__brand lab-report__brand--img-' . e($imgPos) . ' lab-report__brand--logo-only">'
+        . '<div class="lab-report__mark lab-report__mark--logo">' . $logoImg . '</div>'
+        . '</div>'
+        . '</div>'
+        . '</div>';
+}
+
+function render_document_top_header_with_qr(array $settings, string $labNoRaw): string
+{
+    $letterhead = render_letterhead_image($settings);
+    $logoImg = brand_logo('brand-logo brand-logo--report');
+
+    $orgParam = trim((string)($settings['organization_id'] ?? ''));
+    $qrQuery = 'lab_no=' . rawurlencode($labNoRaw) . ($orgParam !== '' ? '&org=' . rawurlencode($orgParam) : '');
+    $qrPayload = $labNoRaw !== ''
+        ? (isset($_SERVER['HTTP_HOST'])
+            ? (((!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http')
+                . '://' . $_SERVER['HTTP_HOST']
+                . '/track.php?' . $qrQuery)
+            : $labNoRaw)
+        : ($settings['name'] ?? 'Lab Report');
+    $qrUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=72x72&margin=0&data=' . rawurlencode($qrPayload);
+    $qrHtml = '<div class="lab-report__qr"><img src="' . e($qrUrl) . '" alt="Report QR" width="56" height="56"></div>';
+
+    $imgPos = \App\Repositories\SettingRepository::normalizeHeaderImagePosition(
+        (string)($settings['header_image_position'] ?? 'left')
+    );
+
+    $layout = $settings['header_layout'] ?? null;
+    if (is_string($layout) && $layout !== '') {
+        $layout = json_decode($layout, true);
+    }
+
+    if (is_array($layout) && (!empty($layout['logo']) || isset($layout['canvas_h']))) {
+        $canvasH = max(150, min(350, (int)($layout['canvas_h'] ?? 150)));
+        $logoConf = $layout['logo'] ?? [];
+        $logoXPct = isset($logoConf['x_pct']) ? (float)$logoConf['x_pct'] : round(((float)($logoConf['x'] ?? 15) / 760) * 100, 2);
+        $logoY = max(0, (int)($logoConf['y'] ?? 10));
+        $logoW = max(50, min(760, (int)($logoConf['w'] ?? 240)));
+        $logoH = max(20, min(300, (int)($logoConf['h'] ?? 70)));
+
+        $qrConf = $layout['qr'] ?? [];
+        $qrXPct = isset($qrConf['x_pct']) ? (float)$qrConf['x_pct'] : round(((float)($qrConf['x'] ?? 680) / 760) * 100, 2);
+        $qrY = max(0, (int)($qrConf['y'] ?? 10));
+        $qrSize = max(35, min(200, (int)($qrConf['size'] ?? 56)));
+
+        $logoInner = $letterhead !== ''
+            ? $letterhead
+            : '<div class="lab-report__mark lab-report__mark--logo" style="width:100%;height:100%;display:flex;align-items:center;">' . $logoImg . '</div>';
+
+        return '<div class="lab-report__top lab-report__top--custom" style="height:' . $canvasH . 'px;min-height:' . $canvasH . 'px;">'
+            . '<div class="lab-report__banner lab-report__banner--custom" style="left:' . $logoXPct . '%;top:' . $logoY . 'px;width:' . $logoW . 'px;height:' . $logoH . 'px;">'
+            . $logoInner
+            . '</div>'
+            . '<div class="lab-report__qr lab-report__qr--custom" style="left:' . $qrXPct . '%;top:' . $qrY . 'px;width:' . $qrSize . 'px;height:' . $qrSize . 'px;">'
+            . '<img src="' . e($qrUrl) . '" alt="Report QR" width="' . $qrSize . '" height="' . $qrSize . '">'
+            . '</div>'
+            . '</div>';
+    }
+
+    if ($letterhead !== '') {
+        return '<div class="lab-report__top lab-report__top--banner lab-report__top--img-' . e($imgPos) . '" style="min-height:90px;">'
+            . '<div class="lab-report__banner">' . $letterhead . '</div>'
+            . $qrHtml
+            . '</div>';
+    }
+
+    return '<div class="lab-report__top lab-report__top--img-' . e($imgPos) . '" style="min-height:55px;">'
+        . '<div class="lab-report__letterhead">'
+        . '<div class="lab-report__brand lab-report__brand--img-' . e($imgPos) . ' lab-report__brand--logo-only">'
+        . '<div class="lab-report__mark lab-report__mark--logo">' . $logoImg . '</div>'
+        . '</div>'
+        . '</div>'
+        . $qrHtml
+        . '</div>';
 }
 
 function render_branded_header(array $settings, bool $forBill = false): string
@@ -1272,9 +1472,23 @@ function render_report_document(
     string $specimen = 'Serum',
     array $options = []
 ): string {
+    // Keep every parameter of the same test on one sheet (stops Urine/UCE splitting mid-panel).
+    $pageByTest = [];
+    foreach ($resultLines as $line) {
+        $tKey = strtolower(trim((string)($line['test_title'] ?? $line['test'] ?? '')));
+        if ($tKey === '') {
+            continue;
+        }
+        $pageNo = max(1, (int)($line['print_page'] ?? 1));
+        if (!isset($pageByTest[$tKey]) || $pageNo < $pageByTest[$tKey]) {
+            $pageByTest[$tKey] = $pageNo;
+        }
+    }
     $rawPages = [];
     foreach ($resultLines as $line) {
-        $pageNo = max(1, (int)($line['print_page'] ?? 1));
+        $tKey = strtolower(trim((string)($line['test_title'] ?? $line['test'] ?? '')));
+        $pageNo = $pageByTest[$tKey] ?? max(1, (int)($line['print_page'] ?? 1));
+        $line['print_page'] = $pageNo;
         $rawPages[$pageNo][] = $line;
     }
     if ($rawPages === []) {
@@ -1342,7 +1556,7 @@ function get_test_department_info(string $testTitle, ?string $category = null): 
 
     // 1. Radiology / Imaging / Ultrasound / ECG / X-Ray / CT
     if (in_array(strtolower($cat), ['radiology', 'imaging', 'cardiology'], true)
-        || preg_match('/(ultrasound|x-ray|xray|ecg|ekg|ct scan|computed tomography|doppler|mri|radiology|sonograph|echocardiogra|mammograph)/i', $title)
+        || preg_match('/(ultrasound|\bx[\s-]*ray\b|xray|ecg|ekg|ct scan|computed tomography|doppler|mri|radiology|sonograph|echocardiogra|mammograph)/i', $title)
     ) {
         $deptTitle = 'DEPARTMENT OF RADIOLOGY & DIAGNOSTIC IMAGING';
         if (preg_match('/(echo|echocardiogra)/i', $title)) {
@@ -1355,7 +1569,7 @@ function get_test_department_info(string $testTitle, ?string $category = null): 
             $deptTitle = 'DEPARTMENT OF MRI & ADVANCED IMAGING';
         } elseif (preg_match('/(ct scan|computed tomography)/i', $title)) {
             $deptTitle = 'DEPARTMENT OF COMPUTED TOMOGRAPHY (CT SCAN)';
-        } elseif (preg_match('/(x-ray|xray|radiography)/i', $title)) {
+        } elseif (preg_match('/(\bx[\s-]*ray\b|xray|radiography)/i', $title)) {
             $deptTitle = 'DEPARTMENT OF RADIOLOGY (DIGITAL X-RAY)';
         }
         return [
@@ -1452,7 +1666,19 @@ function get_test_department_info(string $testTitle, ?string $category = null): 
         ];
     }
 
-    $rawCat = $cat !== '' ? $cat : 'Pathology';
+    if (preg_match('/\b(uce|urine|stool|semen|fluid)\b/i', $title)) {
+        return [
+            'department_code' => 'clinical_pathology',
+            'department_name' => 'Clinical Pathology',
+            'department_title' => 'DEPARTMENT OF CLINICAL PATHOLOGY',
+            'has_reference_ranges' => true,
+            'is_imaging' => false,
+            'is_microbiology' => false,
+        ];
+    }
+
+    $isNonDeptCat = ($cat === '' || preg_match('/^(report profile|profile|package|general|other)$/i', $cat));
+    $rawCat = $isNonDeptCat ? 'Pathology' : $cat;
     return [
         'department_code' => 'pathology',
         'department_name' => $rawCat,
@@ -1471,6 +1697,54 @@ function is_narrative_imaging_test(string $testName, ?string $category = null): 
 {
     $info = get_test_department_info($testName, $category);
     return !empty($info['is_imaging']);
+}
+
+/**
+ * One-time catalog setup: keep graphs on for tests that already printed graphs,
+ * and leave every other test unchecked so staff can add tests themselves.
+ */
+function ensure_graph_catalog_ready(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+
+    try {
+        $cols = array_column(db()->fetchAll('SHOW COLUMNS FROM tests'), 'Field');
+        if (!in_array('show_graph', $cols, true)) {
+            db()->execute('ALTER TABLE tests ADD COLUMN show_graph TINYINT(1) NOT NULL DEFAULT 0');
+        }
+
+        db()->execute(
+            "CREATE TABLE IF NOT EXISTS graph_settings_meta (
+                id TINYINT NOT NULL PRIMARY KEY,
+                catalog_ready TINYINT(1) NOT NULL DEFAULT 0
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        );
+
+        $meta = db()->fetchOne('SELECT catalog_ready FROM graph_settings_meta WHERE id = 1');
+        if ($meta && (int)($meta['catalog_ready'] ?? 0) === 1) {
+            return;
+        }
+
+        $tests = db()->fetchAll('SELECT id, name FROM tests');
+        foreach ($tests as $t) {
+            $name = (string)($t['name'] ?? '');
+            $on = is_graph_eligible_test($name, $name) ? 1 : 0;
+            db()->execute('UPDATE tests SET show_graph = :sg WHERE id = :id', [
+                'sg' => $on,
+                'id' => (string)$t['id'],
+            ]);
+        }
+
+        db()->execute(
+            'INSERT INTO graph_settings_meta (id, catalog_ready) VALUES (1, 1)
+             ON DUPLICATE KEY UPDATE catalog_ready = 1'
+        );
+    } catch (\Throwable $ignored) {
+    }
 }
 
 /**
@@ -1947,19 +2221,19 @@ function render_parameter_gauge(
         $topPct = $gridCount > 1 ? round(($idx / ($gridCount - 1)) * 100, 2) : 0;
         $tFormatted = number_format((float)$t, 2);
         $gridLinesHtml .= '<div style="position: absolute; left: 0; right: 0; top: ' . $topPct . '%; display: flex; align-items: center; pointer-events: none;">'
-            . '<span style="width: 42px; text-align: right; font-size: 9px; color: #64748b; font-family: monospace; font-weight: 600; margin-right: 8px; flex-shrink: 0; transform: translateY(-50%);">' . $tFormatted . '</span>'
+            . '<span style="width: 42px; text-align: right; font-size: var(--graph-small-size, 9px); color: #64748b; font-weight: 600; margin-right: 8px; flex-shrink: 0; transform: translateY(-50%);">' . $tFormatted . '</span>'
             . '<div style="flex: 1; height: 1px; background: #e2e8f0;"></div>'
             . '</div>';
     }
 
     // Legend html matching visual image
     if ($lowText !== '') {
-        $legendHtml = '<span style="display:inline-flex;align-items:center;gap:5px;font-size:9.5px;font-weight:600;color:#1e293b;"><span style="width:8px;height:8px;background:#16a34a;display:inline-block;"></span> Normal <i>' . e($normalText) . '</i></span>'
-                    . '<span style="display:inline-flex;align-items:center;gap:5px;font-size:9.5px;font-weight:600;color:#1e293b;"><span style="width:8px;height:8px;background:#d97706;display:inline-block;"></span> Low Level <i>' . e($lowText) . '</i></span>'
-                    . '<span style="display:inline-flex;align-items:center;gap:5px;font-size:9.5px;font-weight:600;color:#1e293b;"><span style="width:8px;height:8px;background:#dc2626;display:inline-block;"></span> High Level <i>' . e($highText) . '</i></span>';
+        $legendHtml = '<span style="display:inline-flex;align-items:center;gap:5px;font-size:var(--graph-small-size, 9.5px);font-weight:600;color:#1e293b;"><span style="width:8px;height:8px;background:#16a34a;display:inline-block;"></span> Normal <i>' . e($normalText) . '</i></span>'
+                    . '<span style="display:inline-flex;align-items:center;gap:5px;font-size:var(--graph-small-size, 9.5px);font-weight:600;color:#1e293b;"><span style="width:8px;height:8px;background:#d97706;display:inline-block;"></span> Low Level <i>' . e($lowText) . '</i></span>'
+                    . '<span style="display:inline-flex;align-items:center;gap:5px;font-size:var(--graph-small-size, 9.5px);font-weight:600;color:#1e293b;"><span style="width:8px;height:8px;background:#dc2626;display:inline-block;"></span> High Level <i>' . e($highText) . '</i></span>';
     } else {
-        $legendHtml = '<span style="display:inline-flex;align-items:center;gap:5px;font-size:9.5px;font-weight:600;color:#1e293b;"><span style="width:8px;height:8px;background:#16a34a;display:inline-block;"></span> Normal <i>' . e($normalText) . '</i></span>'
-                    . '<span style="display:inline-flex;align-items:center;gap:5px;font-size:9.5px;font-weight:600;color:#1e293b;"><span style="width:8px;height:8px;background:#dc2626;display:inline-block;"></span> High Level <i>' . e($highText) . '</i></span>';
+        $legendHtml = '<span style="display:inline-flex;align-items:center;gap:5px;font-size:var(--graph-small-size, 9.5px);font-weight:600;color:#1e293b;"><span style="width:8px;height:8px;background:#16a34a;display:inline-block;"></span> Normal <i>' . e($normalText) . '</i></span>'
+                    . '<span style="display:inline-flex;align-items:center;gap:5px;font-size:var(--graph-small-size, 9.5px);font-weight:600;color:#1e293b;"><span style="width:8px;height:8px;background:#dc2626;display:inline-block;"></span> High Level <i>' . e($highText) . '</i></span>';
     }
 
     $paramNameEsc = e($paramName);
@@ -1976,10 +2250,10 @@ function render_parameter_gauge(
         <div style="display: grid; grid-template-columns: 28% 44% 28%; align-items: center; gap: 14px;">
             <!-- Column 1: Test Title & Clinical Interpretation -->
             <div>
-                <div style="font-size: 13px; font-weight: 700; color: #1e293b; margin-bottom: 3px;">
+                <div style="font-size: var(--graph-title-size, 13px); font-weight: 700; color: #1e293b; margin-bottom: 3px;">
                     {$paramNameEsc}
                 </div>
-                <div style="font-size: 11px; color: #334155; line-height: 1.45;">
+                <div style="font-size: var(--graph-body-size, 11px); color: #334155; line-height: 1.45;">
                     {$criteriaHtml}
                 </div>
             </div>
@@ -1988,7 +2262,7 @@ function render_parameter_gauge(
             <div>
                 <div style="position: relative; height: 70px; width: 100%; margin: 0 auto;">
                     <!-- Identifier on left (■ 2302) -->
-                    <div style="position: absolute; left: 0; top: 50%; transform: translateY(-50%); font-size: 11px; font-weight: 700; color: #334155; display: flex; align-items: center; gap: 5px;">
+                    <div style="position: absolute; left: 0; top: 50%; transform: translateY(-50%); font-size: var(--graph-body-size, 11px); font-weight: 700; color: #334155; display: flex; align-items: center; gap: 5px;">
                         <span style="display: inline-block; width: 6px; height: 6px; background: #000;"></span> 2302
                     </div>
 
@@ -1998,7 +2272,7 @@ function render_parameter_gauge(
 
                         <!-- Value Badge & Green Square Marker -->
                         <div style="position: absolute; left: 45%; bottom: {$pct}%; transform: translate(-50%, 50%); display: flex; flex-direction: column; align-items: center; z-index: 5;">
-                            <span style="background: {$themeColor}; color: #ffffff; font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 2px; box-shadow: 0 1px 3px rgba(0,0,0,0.25); white-space: nowrap; font-family: sans-serif;">
+                            <span style="background: {$themeColor}; color: #ffffff; font-size: var(--graph-small-size, 9.5px); font-weight: 700; padding: 1px 5px; border-radius: 2px; box-shadow: 0 1px 3px rgba(0,0,0,0.25); white-space: nowrap;">
                                 {$displayValBadge}
                             </span>
                             <span style="width: 5px; height: 5px; background: #16a34a; margin-top: 1px; display: block;"></span>
@@ -2007,15 +2281,15 @@ function render_parameter_gauge(
                 </div>
 
                 <!-- Bottom Legend matching image -->
-                <div style="display: flex; justify-content: space-between; align-items: center; font-size: 9.5px; font-weight: 600; color: #1e293b; margin-top: 4px; padding-top: 2px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; font-size: var(--graph-small-size, 9.5px); font-weight: 600; color: #1e293b; margin-top: 4px; padding-top: 2px;">
                     {$legendHtml}
                 </div>
             </div>
 
             <!-- Column 3: Large Prominent Value Display -->
             <div style="text-align: right; padding-right: 12px;">
-                <div style="font-size: 26px; font-weight: 700; color: {$themeColor}; line-height: 1; letter-spacing: -0.3px;">
-                    {$displayValRight} <span style="font-size: 11px; font-weight: 600; color: {$themeColor}; margin-left: 2px;">{$unitEsc}</span>
+                <div style="font-size: var(--graph-value-size, 26px); font-weight: 700; color: {$themeColor}; line-height: 1; letter-spacing: -0.3px;">
+                    {$displayValRight} <span style="font-size: var(--graph-body-size, 11px); font-weight: 600; color: {$themeColor}; margin-left: 2px;">{$unitEsc}</span>
                 </div>
             </div>
         </div>
@@ -2027,13 +2301,23 @@ HTML;
 /**
  * Build result table rows for one report page.
  */
-function build_report_result_rows(array $resultLines, bool $isTwoColumn = false, bool $useGraph = true, array $settings = []): string
+function build_report_result_rows(
+    array $resultLines,
+    bool $isTwoColumn = false,
+    bool $useGraph = true,
+    array $settings = [],
+    string $resultHeaderBox = '',
+    string $resultDateStr = ''
+): string
 {
     $rows = '';
+    $currentDept = null;
     $currentTestTitle = null;
     $currentSection = null;
     $showSirLegend = false;
     $colspan = $isTwoColumn ? 2 : 4;
+    $uniqueDeptsOnPage = array_unique(array_filter(array_column($resultLines, 'department_name')));
+    $showDeptSectionHeads = count($uniqueDeptsOnPage) > 1;
 
     // Cache or collect test-level methodologies
     $testMethodologies = [];
@@ -2100,9 +2384,12 @@ function build_report_result_rows(array $resultLines, bool $isTwoColumn = false,
     }
 
     foreach ($resultLines as $line) {
+        $deptName = trim((string)($line['department_name'] ?? ''));
         $testTitle = trim((string)($line['test_title'] ?? ''));
         $section = trim((string)($line['section'] ?? ''));
         $paramRaw = trim((string)($line['test'] ?? ''));
+        $effectiveTitle = $testTitle !== '' ? $testTitle : $paramRaw;
+        $isSingleLineTest = ($testTitle !== '' && ($testRowCounts[$testTitle] ?? 0) === 1);
 
         if ($testTitle !== '' && $testTitle !== $currentTestTitle) {
             // Render previous test's methodology before starting next test
@@ -2111,21 +2398,42 @@ function build_report_result_rows(array $resultLines, bool $isTwoColumn = false,
                 if ($prevM !== '') {
                     $rows .= $renderMethodology($prevM);
                 }
+                // Spacer between tests
+                $rows .= '<tr class="lab-report__test-gap"><td colspan="' . $colspan . '" style="height: 10px; padding: 0 !important; border: none !important;"></td></tr>';
+                $rows .= '</tbody>';
             }
             $currentTestTitle = $testTitle;
             $currentSection = null;
-            $showSingleHeaders = !empty($settings['show_single_test_headers']);
-            $needsHeading = ($testRowCounts[$testTitle] ?? 0) > 1 || $showSingleHeaders;
-            if ($needsHeading) {
-                $rows .= '<tr class="lab-report__test-head"><td colspan="' . $colspan . '">'
-                    . '<div class="lab-report__panel-banner"><strong>' . e($testTitle) . '</strong></div>'
+            // Keep multi-parameter panels (Urine/UCE etc.) on one printed sheet when they fit.
+            $rows .= '<tbody class="lab-report__test-block">';
+
+            if ($showDeptSectionHeads && !$isSingleLineTest && $deptName !== '' && $deptName !== $currentDept) {
+                $currentDept = $deptName;
+                $rows .= '<tr class="lab-report__dept-head">'
+                    . '<td colspan="' . $colspan . '" style="padding: 6px 2px 2px 2px !important; border: none !important; font-size: 11px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.05em; color: #0f172a; border-bottom: 1px solid #cbd5e1 !important;">'
+                    . e($deptName)
                     . '</td></tr>';
             }
+
+            // Render clean panel banner only for multi-parameter tests (skip redundant heading on single-line tests)
+            if (empty($line['is_imaging']) && !$isSingleLineTest) {
+                $rows .= '<tr class="lab-report__test-head">'
+                    . '<td colspan="' . $colspan . '" style="padding: 3px 2px 2px 2px !important; border: none !important;">'
+                    . '<div class="lab-report__panel-banner" style="display: inline-block; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; margin: 2px 0 1px 0 !important; padding: 2px 4px !important;"><strong>' . e($effectiveTitle) . '</strong></div>'
+                    . '</td>'
+                    . '</tr>';
+            }
+        } elseif ($showDeptSectionHeads && !$isSingleLineTest && $deptName !== '' && $deptName !== $currentDept) {
+            $currentDept = $deptName;
+            $rows .= '<tr class="lab-report__dept-head">'
+                . '<td colspan="' . $colspan . '" style="padding: 6px 2px 2px 2px !important; border: none !important; font-size: 11px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.05em; color: #0f172a; border-bottom: 1px solid #cbd5e1 !important;">'
+                . e($deptName)
+                . '</td></tr>';
         }
 
         if ($section !== '' && $section !== $currentSection) {
             $currentSection = $section;
-            $rows .= '<tr class="lab-report__section-head"><td colspan="' . $colspan . '"><span>' . e($section) . '</span></td></tr>';
+            $rows .= '<tr class="lab-report__section-head"><td colspan="' . $colspan . '"><span style="display: inline-block; border-bottom: 1.5px solid #000; padding-bottom: 1px;">' . e($section) . '</span></td></tr>';
             if (preg_match('/antibiotic|sensitivity|culture/i', $section)) {
                 $showSirLegend = true;
             }
@@ -2165,7 +2473,7 @@ function build_report_result_rows(array $resultLines, bool $isTwoColumn = false,
         }
 
         $unitVal = e($line['unit'] ?? '—');
-        $rangeVal = nl2br(e($line['range'] ?? '—'));
+        $rangeVal = e($line['range'] ?? '—');
         $paramName = e($paramRaw);
 
         $resNoteHtml = '';
@@ -2178,23 +2486,32 @@ function build_report_result_rows(array $resultLines, bool $isTwoColumn = false,
             $studyTitle = $testTitle !== '' ? $testTitle : $paramRaw;
             $deptBanner = !empty($line['department_title']) ? $line['department_title'] : 'DEPARTMENT OF RADIOLOGY & DIAGNOSTIC IMAGING';
             $imagingText = ($resultRaw !== '' && $resultRaw !== '-' && $resultRaw !== '—') ? $resultRaw : 'Clinical imaging study recorded. Interpretation / report pending.';
-            $narrativeFontSize = (!empty($line['unit']) && preg_match('/^[0-9]+(?:\.[0-9]+)?px$/', (string)$line['unit']))
-                ? (string)$line['unit']
-                : '10.5px';
+            $rawUnit = trim((string)($line['unit'] ?? ''));
+            if (preg_match('/^([0-9]+(?:\.[0-9]+)?)px$/', $rawUnit, $um)) {
+                $numSz = (float)$um[1];
+                // Limit font size to max 14px to guarantee 1-page fit
+                $numSz = max(11.0, min(14.0, $numSz));
+                $narrativeFontSize = $numSz . 'px';
+            } else {
+                $narrativeFontSize = 'var(--report-body-size, 13px)';
+            }
+            $rawRange = strtolower(trim((string)($line['range'] ?? 'left')));
+            $narrativeAlign = in_array($rawRange, ['left', 'center', 'right', 'justify'], true) ? $rawRange : 'left';
             $renderedNarrative = render_narrative_markdown($imagingText);
             $rows .= '<tr class="lab-report__imaging-row">
-                <td colspan="' . $colspan . '" style="padding: 2px 4px; border-bottom: none; vertical-align: top; text-align: left;">
+                <td colspan="' . $colspan . '" style="padding: 2px 4px; border-bottom: none; vertical-align: top; text-align: ' . $narrativeAlign . ';">
                     <div style="text-align: center; border-bottom: 1.5px solid #0f172a; padding-bottom: 1px; margin-bottom: 3px;">
                         <strong style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.6px; color: #0f172a;">' . e($studyTitle) . '</strong>
                         <div style="font-size: 8.5px; color: #64748b; font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px; margin-top: 1px;">' . e($deptBanner) . '</div>
                     </div>
-                    <div class="lab-report__imaging-narrative" style="font-size: ' . $narrativeFontSize . '; line-height: 1.25; padding: 1px 2px; font-family: var(--report-body-font, inherit); color: #0f172a; text-align: left; word-break: break-word;">' . $renderedNarrative . '</div>
+                    <div class="lab-report__imaging-narrative" style="font-size: ' . $narrativeFontSize . '; line-height: 1.35; padding: 2px 4px; font-family: var(--report-body-font, inherit); color: #0f172a; text-align: ' . $narrativeAlign . '; word-break: break-word;">' . $renderedNarrative . '</div>
                 </td>
             </tr>';
             continue;
         }
 
-        $isGraphEligible = $useGraph && is_graph_eligible_test($testTitle, $paramRaw);
+        $testShowGraph = !empty($line['show_graph']);
+        $isGraphEligible = $useGraph && $testShowGraph;
         $hasNumericVal = is_numeric($resultRaw) || (preg_match('/^([0-9]+(?:\.[0-9]+)?)/', $resultRaw, $nm) && (float)$nm[1] > 0);
 
         if ($isGraphEligible && $hasNumericVal && !$isTwoColumn) {
@@ -2230,7 +2547,7 @@ function build_report_result_rows(array $resultLines, bool $isTwoColumn = false,
                     <td class="lab-report__param-cell">' . $paramName . '</td>
                     <td class="lab-report__range-cell">' . $rangeVal . '</td>
                     <td class="lab-report__unit-cell">' . $unitVal . '</td>
-                    <td class="' . $resClass . '">' . $resVal . $arrow . $resNoteHtml . '</td>
+                    <td class="' . $resClass . '"><div style="width: 143px; text-align: center;">' . $resVal . $arrow . $resNoteHtml . '</div></td>
                 </tr>';
             }
         }
@@ -2286,16 +2603,17 @@ function build_report_result_rows(array $resultLines, bool $isTwoColumn = false,
         if ($lastM !== '') {
             $rows .= $renderMethodology($lastM);
         }
+        $rows .= '</tbody>';
     }
 
     if ($showSirLegend) {
-        $rows .= '<tr class="lab-report__legend-row"><td colspan="' . $colspan . '">'
+        $rows .= '<tbody><tr class="lab-report__legend-row"><td colspan="' . $colspan . '">'
             . '<div class="lab-report__sir-legend">S = Sensitive &nbsp;|&nbsp; I = Intermediate &nbsp;|&nbsp; R = Resistant</div>'
-            . '</td></tr>';
+            . '</td></tr></tbody>';
     }
 
     if ($rows === '') {
-        $rows = '<tr><td colspan="' . $colspan . '" class="lab-report__empty">No entered test results to display. Pending tests will appear once results are entered.</td></tr>';
+        $rows = '<tbody><tr><td colspan="' . $colspan . '" class="lab-report__empty">No entered test results to display. Pending tests will appear once results are entered.</td></tr></tbody>';
     }
 
     return $rows;
@@ -2339,98 +2657,43 @@ function render_report_sheet(
     $isTwoColumn = !$isAllImaging && ($isAllMicrobiology || $allNoRefRange);
 
     // Dynamic Sheet Department Title
-    $customHeading = trim((string)($settings['report_heading_title'] ?? ''));
-    if ($customHeading !== '' && strcasecmp($customHeading, 'auto') !== 0) {
-        $sheetTitle = $customHeading;
-    } else {
-        $deptTitles = array_unique(array_filter(array_column($resultLines, 'department_title')));
-        if (count($deptTitles) === 1) {
-            $sheetTitle = reset($deptTitles);
-        } elseif ($isAllImaging) {
-            $sheetTitle = 'DEPARTMENT OF RADIOLOGY & DIAGNOSTIC IMAGING';
-        } elseif ($isAllMicrobiology) {
-            $sheetTitle = 'DEPARTMENT OF MICROBIOLOGY';
-        } elseif (!empty($deptTitles)) {
-            $sheetTitle = 'DIAGNOSTIC REPORT';
+    $deptNames = array_values(array_unique(array_filter(array_column($resultLines, 'department_name'))));
+    if (count($deptNames) === 1) {
+        $onlyDept = reset($deptNames);
+        if ($isAllImaging) {
+            $deptTitles = array_values(array_unique(array_filter(array_column($resultLines, 'department_title'))));
+            $sheetTitle = !empty($deptTitles) ? reset($deptTitles) : $onlyDept;
         } else {
-            $sheetTitle = ($reportTitle !== '' && $reportTitle !== 'DEPARTMENT OF LABORATORY MEDICINE') ? $reportTitle : 'DIAGNOSTIC REPORT';
+            $sheetTitle = $onlyDept;
         }
+    } elseif (count($deptNames) > 1) {
+        $sheetTitle = implode(' / ', $deptNames);
+    } elseif ($isAllImaging) {
+        $sheetTitle = 'ULTRASOUND / RADIOLOGY';
+    } elseif ($isAllMicrobiology) {
+        $sheetTitle = 'MICROBIOLOGY';
+    } else {
+        $sheetTitle = ($reportTitle !== '' && $reportTitle !== 'DEPARTMENT OF LABORATORY MEDICINE') ? $reportTitle : 'DIAGNOSTIC REPORT';
     }
     $title = e(strtoupper($sheetTitle));
 
     $resultDate = e(format_date_report(null));
     $useGraph = $options['graph_mode'] ?? true;
-    $rows = build_report_result_rows($resultLines, $isTwoColumn, $useGraph, $settings);
+
+    $repDateTimeStr = '';
+    if (!$isAllImaging) {
+        $repIso = $entry['reported_at'] ?? $entry['updated_at'] ?? null;
+        $repTs = $repIso ? strtotime((string)$repIso) : time();
+        $repDateTimeStr = date('d-M-y   g:i A', $repTs ?: time());
+    }
+
+    $rows = build_report_result_rows($resultLines, $isTwoColumn, $useGraph, $settings, '', $repDateTimeStr);
     $pageLabel = 'Page ' . $pageIndex . ' of ' . max(1, $totalPages);
     $breakClass = $forceBreakAfter ? ' lab-report--page-break' : '';
     $isFirstPage = $pageIndex <= 1;
     $isLastPage = $pageIndex >= $totalPages;
 
-    $letterhead = render_letterhead_image($settings);
-    $logoImg = brand_logo('brand-logo brand-logo--report');
-
-    $qrPayload = $labNoRaw !== ''
-        ? (isset($_SERVER['HTTP_HOST'])
-            ? (((!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http')
-                . '://' . $_SERVER['HTTP_HOST']
-                . '/track.php?lab_no=' . rawurlencode($labNoRaw))
-            : $labNoRaw)
-        : ($settings['name'] ?? 'Lab Report');
-    $qrUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=72x72&margin=0&data=' . rawurlencode($qrPayload);
-    $qrHtml = '<div class="lab-report__qr"><img src="' . e($qrUrl) . '" alt="Report QR" width="56" height="56"></div>';
-
-    $imgPos = \App\Repositories\SettingRepository::normalizeHeaderImagePosition(
-        (string)($settings['header_image_position'] ?? 'left')
-    );
-
-    $layout = $settings['header_layout'] ?? null;
-    if (is_string($layout) && $layout !== '') {
-        $layout = json_decode($layout, true);
-    }
-
-    if (is_array($layout) && (!empty($layout['logo']) || isset($layout['canvas_h']))) {
-        $canvasH = max(150, min(350, (int)($layout['canvas_h'] ?? 150)));
-        $logoConf = $layout['logo'] ?? [];
-        $logoXPct = isset($logoConf['x_pct']) ? (float)$logoConf['x_pct'] : round(((float)($logoConf['x'] ?? 15) / 760) * 100, 2);
-        $logoY = max(0, (int)($logoConf['y'] ?? 10));
-        $logoW = max(50, min(760, (int)($logoConf['w'] ?? 240)));
-        $logoH = max(20, min(300, (int)($logoConf['h'] ?? 70)));
-
-        $qrConf = $layout['qr'] ?? [];
-        $qrXPct = isset($qrConf['x_pct']) ? (float)$qrConf['x_pct'] : round(((float)($qrConf['x'] ?? 680) / 760) * 100, 2);
-        $qrY = max(0, (int)($qrConf['y'] ?? 10));
-        $qrSize = max(35, min(200, (int)($qrConf['size'] ?? 56)));
-
-        $logoInner = $letterhead !== ''
-            ? $letterhead
-            : '<div class="lab-report__mark lab-report__mark--logo" style="width:100%;height:100%;display:flex;align-items:center;">' . $logoImg . '</div>';
-
-        $brandBlock = '<div class="lab-report__top lab-report__top--custom" style="height:' . $canvasH . 'px;min-height:' . $canvasH . 'px;">'
-            . '<div class="lab-report__banner lab-report__banner--custom" style="left:' . $logoXPct . '%;top:' . $logoY . 'px;width:' . $logoW . 'px;height:' . $logoH . 'px;">'
-            . $logoInner
-            . '</div>'
-            . '<div class="lab-report__qr lab-report__qr--custom" style="left:' . $qrXPct . '%;top:' . $qrY . 'px;width:' . $qrSize . 'px;height:' . $qrSize . 'px;">'
-            . '<img src="' . e($qrUrl) . '" alt="Report QR" width="' . $qrSize . '" height="' . $qrSize . '">'
-            . '</div>'
-            . '</div>';
-    } else {
-        if ($letterhead !== '') {
-            // Full-width letterhead banner; QR sits on the right over/beside it
-            $brandBlock = '<div class="lab-report__top lab-report__top--banner lab-report__top--img-' . e($imgPos) . '" style="min-height:90px;">'
-                . '<div class="lab-report__banner">' . $letterhead . '</div>'
-                . $qrHtml
-                . '</div>';
-        } else {
-            $brandBlock = '<div class="lab-report__top lab-report__top--img-' . e($imgPos) . '" style="min-height:55px;">'
-                . '<div class="lab-report__letterhead">'
-                . '<div class="lab-report__brand lab-report__brand--img-' . e($imgPos) . ' lab-report__brand--logo-only">'
-                . '<div class="lab-report__mark lab-report__mark--logo">' . $logoImg . '</div>'
-                . '</div>'
-                . '</div>'
-                . $qrHtml
-                . '</div>';
-        }
-    }
+    $brandBlock = render_document_top_header_with_qr($settings, $labNoRaw);
     $metaBlock = build_patient_document_meta($patient, $entry, 'report');
     $titleWrapHtml = '';
     if ($title !== '' && empty($settings['hide_report_title_bar'])) {
@@ -2506,23 +2769,29 @@ function render_report_sheet(
         }
         $signatoriesHtml = render_report_signatories($imagingSigs);
 
-        // 2. Modality-specific clinical impression disclaimer
+        // 2. Clinical disclaimer — configured text always wins over hard-coded defaults
+        $configuredDisclaimer = trim((string)($settings['imaging_disclaimer'] ?? ''));
+        $imagingMsg = trim((string)($settings['imaging_footer'] ?? ''));
         $sheetTitleUpper = strtoupper($sheetTitle);
-        if (str_contains($sheetTitleUpper, 'ULTRASOUND') || str_contains($sheetTitleUpper, 'ULTRASONOGRAPHY')) {
+        if ($configuredDisclaimer !== '') {
+            $disclaimerText = $configuredDisclaimer;
+        } elseif ($imagingMsg !== '') {
+            // Client configured the imaging footer as their report footer — do not bury it under a system default.
+            $disclaimerText = '';
+        } elseif (str_contains($sheetTitleUpper, 'ULTRASOUND') || str_contains($sheetTitleUpper, 'ULTRASONOGRAPHY')) {
             $disclaimerText = 'Sonographic findings are an operator-dependent diagnostic aid and must be correlated with clinical history, laboratory findings, and physical examination. Electronically verified report — not valid for medico-legal proceedings.';
         } elseif (str_contains($sheetTitleUpper, 'CARDIOLOGY') || str_contains($sheetTitleUpper, 'ECG') || str_contains($sheetTitleUpper, 'ECHOCARDIOGRAPHY')) {
             $disclaimerText = 'Electrocardiographic & Echocardiographic interpretations reflect status at the time of recording and must be clinically evaluated in context of patient hemodynamics. Electronically verified report.';
         } elseif (str_contains($sheetTitleUpper, 'MRI') || str_contains($sheetTitleUpper, 'CT SCAN')) {
             $disclaimerText = 'Advanced cross-sectional imaging interpretations are diagnostic opinions and should be correlated with clinical presentation. Electronically verified report — not valid for medico-legal proceedings unless stamped.';
         } else {
-            $disclaimerText = !empty($settings['imaging_disclaimer'])
-                ? $settings['imaging_disclaimer']
-                : 'Diagnostic imaging findings are an aid to clinical diagnosis and must be correlated with patient\'s clinical history. Electronically verified report — not valid for medico-legal proceedings unless stamped.';
+            $disclaimerText = 'Diagnostic imaging findings are an aid to clinical diagnosis and must be correlated with patient\'s clinical history. Electronically verified report — not valid for medico-legal proceedings unless stamped.';
         }
-        $disclaimer = '<p class="lab-report__disclaimer lab-report__disclaimer--imaging">' . e($disclaimerText) . '</p>';
+        $disclaimer = $disclaimerText !== ''
+            ? '<p class="lab-report__disclaimer lab-report__disclaimer--imaging">' . e($disclaimerText) . '</p>'
+            : '';
 
-        // 3. Imaging footer note
-        $imagingMsg = trim((string)($settings['imaging_footer'] ?? ''));
+        // 3. Imaging footer note (configured branding footer)
         if ($imagingMsg !== '') {
             $footerBlock = '<p class="lab-report__lab-note lab-report__lab-note--imaging text-center text-xs text-slate-500 mt-1">' . e($imagingMsg) . '</p>';
         }
@@ -2611,7 +2880,23 @@ function render_report_sheet(
         $paramWeight = $paramWeightRaw;
     }
 
-    $styleAttr = htmlspecialchars("--report-body-font: {$rFamily}; --report-body-weight: {$rWeight}; --report-body-style: {$rStyle}; --report-body-size: {$rSize}; --report-param-size: {$paramSize}; --report-param-weight: {$paramWeight}; --report-param-style: {$paramStyle};", ENT_COMPAT, 'UTF-8');
+    $graphFontKey = (string)($settings['graph_font'] ?? 'arial');
+    $graphFontConf = $allFonts[$graphFontKey] ?? $allFonts['arial'] ?? $fontConf;
+    $gFamily = $graphFontConf['family'];
+    $gWeight = $graphFontConf['weight'];
+    $gStyle = $graphFontConf['style'];
+    $graphFontSizeKey = (string)($settings['graph_font_size'] ?? 'normal');
+    $graphSizeConf = $allFontSizes[$graphFontSizeKey] ?? $allFontSizes['normal'];
+    $gSizePx = (float)preg_replace('/[^0-9.]/', '', (string)($graphSizeConf['size'] ?? '13.5'));
+    if ($gSizePx <= 0) {
+        $gSizePx = 13.5;
+    }
+    $gTitleSize = $gSizePx . 'px';
+    $gBodySize = max(10.0, $gSizePx - 1.5) . 'px';
+    $gSmallSize = max(9.0, $gSizePx - 3.0) . 'px';
+    $gValueSize = round($gSizePx * 1.9, 1) . 'px';
+
+    $styleAttr = htmlspecialchars("--report-body-font: {$rFamily}; --report-body-weight: {$rWeight}; --report-body-style: {$rStyle}; --report-body-size: {$rSize}; --report-param-size: {$paramSize}; --report-param-weight: {$paramWeight}; --report-param-style: {$paramStyle}; --graph-font: {$gFamily}; --graph-font-weight: {$gWeight}; --graph-font-style: {$gStyle}; --graph-title-size: {$gTitleSize}; --graph-body-size: {$gBodySize}; --graph-small-size: {$gSmallSize}; --graph-value-size: {$gValueSize};", ENT_COMPAT, 'UTF-8');
 
     $reportFontStyle = <<<CSS
 <style>
@@ -2621,6 +2906,7 @@ function render_report_sheet(
 .lab-report .lab-report__table *,
 .lab-report .lab-report__table thead th,
 .lab-report .lab-report__table tbody td,
+.lab-report .lab-report__test-subhead th,
 .lab-report .lab-report__param-cell,
 .lab-report .lab-report__range-cell,
 .lab-report .lab-report__unit-cell,
@@ -2689,12 +2975,15 @@ function render_report_sheet(
     color: #000000 !important;
 }
 .lab-report .lab-report__panel-banner {
+    display: inline-block !important;
     font-size: calc(var(--report-body-size, 14.5px) + 0.5px) !important;
     font-weight: 900 !important;
     text-transform: uppercase !important;
     letter-spacing: 0.04em !important;
+    border: none !important;
+    border-top: 1.5px solid #000000 !important;
     border-bottom: 1.5px solid #000000 !important;
-    padding: 2px 2px !important;
+    padding: 2px 4px !important;
     margin: 3px 0 2px 0 !important;
     background: transparent !important;
 }
@@ -2741,26 +3030,27 @@ function render_report_sheet(
 .lab-report .lab-report__imaging-narrative {
     text-align: left !important;
     color: #0f172a !important;
-    font-size: 10.5px !important;
-    line-height: 1.25 !important;
+    font-size: var(--report-body-size, 13px) !important;
+    line-height: 1.35 !important;
 }
 .lab-report .lab-report__imaging-narrative ul {
-    margin: 2px 0 2px 0 !important;
+    margin: 3px 0 3px 0 !important;
     padding-left: 18px !important;
     list-style-type: disc !important;
 }
 .lab-report .lab-report__imaging-narrative ol {
-    margin: 2px 0 2px 0 !important;
+    margin: 3px 0 3px 0 !important;
     padding-left: 18px !important;
     list-style-type: decimal !important;
 }
 .lab-report .lab-report__imaging-narrative li {
-    margin-bottom: 1px !important;
-    line-height: 1.25 !important;
+    margin-bottom: 2px !important;
+    line-height: 1.3 !important;
 }
 .lab-report .lab-report__imaging-narrative .narrative-spacer {
-    height: 2px !important;
-    min-height: 2px !important;
+    height: 0.75em !important;
+    min-height: 0.75em !important;
+    display: block !important;
 }
 .lab-report .lab-report__disclaimer {
     font-size: 7.5px !important;
@@ -2769,40 +3059,41 @@ function render_report_sheet(
     line-height: 1.15 !important;
     margin: 0.08rem 0 0.12rem 0 !important;
 }
+.lab-report .lab-report__gauge-row,
+.lab-report .lab-report__gauge-row * {
+    font-family: {$gFamily} !important;
+    font-style: {$gStyle} !important;
+}
 </style>
 CSS;
 
     $tableHeadHtml = '';
     if (!$isAllImaging) {
-        $barcodeVal = $labNoRaw !== '' ? $labNoRaw : (string)($patient['id'] ?? 'SAMPLE');
-        $barcodeSvg = function_exists('generate_barcode_svg')
-            ? generate_barcode_svg($barcodeVal, 16, 1, false)
-            : '';
-        $repIso = $entry['reported_at'] ?? $entry['updated_at'] ?? $entry['created_at'] ?? null;
-        $repTs = $repIso ? strtotime((string)$repIso) : time();
-        $repDateTimeStr = date('d-M-y   g:i A', $repTs ?: time());
+        $headerBarcodeHtml = '';
+        if ($labNoRaw !== '') {
+            $headerBarcodeSvg = generate_barcode_svg($labNoRaw, 18, 2, false, 'left');
+            $headerBarcodeDataUri = 'data:image/svg+xml;base64,' . base64_encode($headerBarcodeSvg);
+            $headerBarcodeHtml = '<img src="' . $headerBarcodeDataUri . '" alt="Barcode" style="width: 125px; max-width: 100%; height: 14px; display: block; margin: 0 auto;" />';
+        }
+        $repDateFormatted = $repDateTimeStr !== '' ? strtoupper($repDateTimeStr) : strtoupper(date('d-M-y   g:i A'));
 
-        $resultHeaderBox = <<<RBOX
-        <div class="lab-report__result-box" style="border: 1.5px solid #000; background: #fff; text-align: center; margin: 0 auto; width: 100%; max-width: 140px;">
-            <div style="font-size: 10px; font-weight: 800; text-transform: capitalize; padding: 1px 0; border-bottom: 1px solid #000; line-height: 1.2; color: #000;">Result</div>
-            <div style="padding: 2px 3px 1px 3px; display: flex; flex-direction: column; align-items: center; justify-content: center;">
-                <div style="width: 100%; max-width: 120px; display: flex; justify-content: center; align-items: center; overflow: hidden;">{$barcodeSvg}</div>
-                <div style="font-size: 8px; font-weight: 700; font-family: monospace, sans-serif; color: #000; line-height: 1.15; margin-top: 1px; letter-spacing: -0.01em;">{$repDateTimeStr}</div>
+        $resultHeaderContent = <<<HTML
+            <div style="display: inline-block; border-top: 1.5px solid #000000; border-bottom: 1.5px solid #000000; border-left: 1px solid #000000; border-right: 1px solid #000000; padding: 3px 8px; text-align: center;">
+                <div style="font-family: 'Times New Roman', Times, Georgia, serif; font-style: italic; font-weight: 700; font-size: 13.5px; line-height: 1.1; text-align: center; margin-bottom: 3px;">Result</div>
+                <div style="width: 125px; max-width: 100%; margin: 0 auto; line-height: 1; display: block;">{$headerBarcodeHtml}</div>
+                <div style="font-size: 9px; font-weight: 700; font-style: italic; text-align: center; font-family: 'Source Sans 3', Calibri, Arial, sans-serif; letter-spacing: 0.02em; margin-top: 2px;">{$repDateFormatted}</div>
             </div>
-        </div>
-RBOX;
+HTML;
 
         if ($isTwoColumn) {
             $tableHeadHtml = <<<THEAD
                 <thead>
                     <tr>
-                        <th class="lab-report__th-test" style="width: 30%;">TEST / INVESTIGATION</th>
-                        <th class="lab-report__th-result" style="width: 70%; text-align: left;">
-                            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-                                <span style="font-weight: 800;">OBSERVATION / RESULT</span>
-                                <div style="min-width: 120px;">{$resultHeaderBox}</div>
-                            </div>
-                        </th>
+                        <th class="lab-report__th-test" style="width: 48%; vertical-align: middle; padding-top: 3px !important; padding-bottom: 3px !important; border-right: none !important;">TEST / INVESTIGATION</th>
+                        <th rowspan="2" class="lab-report__th-result" style="width: 52%; vertical-align: top; border: none !important; padding: 0 !important;">{$resultHeaderContent}</th>
+                    </tr>
+                    <tr>
+                        <th style="border: none !important; background: transparent !important; padding: 0 !important; height: 22px !important;"></th>
                     </tr>
                 </thead>
 THEAD;
@@ -2810,12 +3101,13 @@ THEAD;
             $tableHeadHtml = <<<THEAD
                 <thead>
                     <tr>
-                        <th class="lab-report__th-test">TEST</th>
-                        <th class="lab-report__th-range">REFERENCE RANGE</th>
-                        <th class="lab-report__th-unit">UNIT</th>
-                        <th class="lab-report__th-result" style="padding: 1px 2px !important; vertical-align: middle;">
-                            {$resultHeaderBox}
-                        </th>
+                        <th class="lab-report__th-test" style="vertical-align: middle; padding-top: 3px !important; padding-bottom: 3px !important;">TEST</th>
+                        <th class="lab-report__th-range" style="vertical-align: middle; padding-top: 3px !important; padding-bottom: 3px !important;">REFERENCE RANGE</th>
+                        <th class="lab-report__th-unit" style="vertical-align: middle; padding-top: 3px !important; padding-bottom: 3px !important; border-right: none !important;">UNIT</th>
+                        <th rowspan="2" class="lab-report__th-result" style="vertical-align: top; border: none !important; padding: 0 !important;">{$resultHeaderContent}</th>
+                    </tr>
+                    <tr>
+                        <th colspan="3" style="border: none !important; background: transparent !important; padding: 0 !important; height: 22px !important;"></th>
                     </tr>
                 </thead>
 THEAD;
@@ -2862,7 +3154,7 @@ THEAD;
 
 function receipt_line_items(array $entry, string $orgId = 'ORG-001'): array
 {
-    $raw = array_filter(array_map('trim', explode(',', (string)($entry['tests'] ?? ''))));
+    $raw = split_tests_string((string)($entry['tests'] ?? ''), $orgId);
     $items = [];
     $subtotal = 0.0;
 
@@ -2908,7 +3200,8 @@ function receipt_line_items(array $entry, string $orgId = 'ORG-001'): array
 
 function render_receipt_document(array $settings, array $entry, array $patient): string
 {
-    $headerHtml = render_branded_header($settings, true);
+    $billLabNo = trim((string)($entry['lab_no'] ?? ''));
+    $headerHtml = render_document_top_header_with_qr($settings, $billLabNo);
     $footerHtml = render_branded_footer($settings, true);
     $orgId = (string)($settings['organization_id'] ?? current_user()['organization_id'] ?? 'ORG-001');
 
@@ -2916,13 +3209,19 @@ function render_receipt_document(array $settings, array $entry, array $patient):
     $catalogSub = (float)$lines['subtotal'];
     $discount = (float)($entry['discount'] ?? 0);
     $storedAmount = (float)($entry['amount'] ?? 0);
-    // Prefer catalog line sum; fall back to stored amount if catalog prices missing
-    $subtotal = $catalogSub > 0 ? $catalogSub : ($storedAmount + $discount);
-    $afterDiscount = max(0, $subtotal - $discount);
-    // If stored net differs and catalog was empty, trust entry
-    if ($catalogSub <= 0 && $storedAmount > 0) {
-        $afterDiscount = $storedAmount;
+    
+    if ($catalogSub > 0 && count($lines['items']) > 1) {
+        $subtotal = $catalogSub;
+        $afterDiscount = max(0, $subtotal - $discount);
+    } elseif ($storedAmount > 0) {
         $subtotal = $storedAmount + $discount;
+        $afterDiscount = $storedAmount;
+        if (count($lines['items']) === 1) {
+            $lines['items'][0]['price'] = $subtotal;
+        }
+    } else {
+        $subtotal = $catalogSub;
+        $afterDiscount = max(0, $subtotal - $discount);
     }
     $paid = (float)($entry['paid'] ?? 0);
     $due = max(0, $afterDiscount - $paid);
@@ -2956,7 +3255,13 @@ function render_receipt_document(array $settings, array $entry, array $patient):
         $discRow = '<tr><td>Total Discount</td><td>Rs 0</td></tr>';
     }
 
-    $stamp = $isPaid ? '<div class="lab-bill__paid-stamp">PAID</div>' : '';
+    if ($isPaid) {
+        $stamp = '<div class="lab-bill__stamp lab-bill__stamp--paid">PAID</div>';
+    } elseif ($due > 0.009) {
+        $stamp = '<div class="lab-bill__stamp lab-bill__stamp--due">DUE</div>';
+    } else {
+        $stamp = '';
+    }
     $billFontKey = $settings['bill_font'] ?? 'times_bold_italic';
     $allFonts = supported_document_fonts();
     $bFontConf = $allFonts[$billFontKey] ?? $allFonts['times_bold_italic'];
@@ -2974,6 +3279,10 @@ function render_receipt_document(array $settings, array $entry, array $patient):
 
     $billFontStyle = <<<CSS
 <style>
+.lab-bill {
+    box-sizing: border-box !important;
+    padding: 0 2rem 1rem !important;
+}
 .lab-bill .lab-bill__table,
 .lab-bill .lab-bill__table *,
 .lab-bill .lab-bill__table th,
@@ -2991,6 +3300,14 @@ function render_receipt_document(array $settings, array $entry, array $patient):
     font-style: {$bStyle} !important;
     font-size: {$bSize} !important;
     line-height: {$bLineHeight} !important;
+}
+@media print {
+    .lab-bill,
+    .print-area.lab-bill {
+        box-sizing: border-box !important;
+        padding: 0 12mm 6mm !important;
+        width: 100% !important;
+    }
 }
 </style>
 CSS;
@@ -3026,7 +3343,14 @@ CSS;
             </div>
         </div>
 
-        <div class="lab-bill__brand-footer">{$footerHtml}</div>
+        <div class="lab-bill__brand-footer" style="margin-top: 1.5rem; padding-top: 0.75rem; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: flex-end;">
+            <div style="font-size: 0.8rem; color: #64748b;">
+                {$footerHtml}
+            </div>
+            <div style="text-align: right; min-width: 140px;">
+                <div style="border-top: 1.5px solid #475569; padding-top: 0.25rem; font-size: 0.75rem; font-weight: 700; color: #334155; text-align: center;">Accounts / Cashier</div>
+            </div>
+        </div>
     </div>
     HTML;
 }

@@ -225,7 +225,15 @@
         (el) => el.value === name
       );
       if (checkbox) {
+        const wasChecked = checkbox.checked;
         checkbox.checked = true;
+        if (!wasChecked) {
+          const item = checkbox.closest('[data-catalog-item]');
+          const selectedBox = workspace.querySelector('[data-catalog-selected]');
+          if (item && selectedBox) {
+            selectedBox.appendChild(item);
+          }
+        }
         checkbox.dispatchEvent(new Event('change', { bubbles: true }));
       }
       refreshSelected();
@@ -317,12 +325,36 @@
         const item = btn.closest('[data-catalog-item]');
         const check = item?.querySelector('.catalog-check');
         if (check) {
-          check.checked = false;
-          check.dispatchEvent(new Event('change', { bubbles: true }));
+          const targetVal = (check.value || '').toLowerCase();
+          workspace.querySelectorAll('.catalog-check').forEach((c) => {
+            if (c === check || (targetVal && (c.value || '').toLowerCase() === targetVal)) {
+              c.checked = false;
+              c.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          });
         }
         refreshSelected();
       });
     });
+
+    const enclosingForm = workspace.closest('form');
+    if (enclosingForm) {
+      enclosingForm.addEventListener('submit', (e) => {
+        const anyChecked = Array.from(workspace.querySelectorAll('.catalog-check')).some((c) => c.checked);
+        if (!anyChecked) {
+          e.preventDefault();
+          if (emptyEl) {
+            emptyEl.style.display = '';
+            emptyEl.classList.add('text-rose-600', 'font-bold');
+            emptyEl.textContent = 'Please select at least one test before saving.';
+          }
+          if (searchInput) {
+            searchInput.focus();
+            searchInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }
+      });
+    }
 
     applyFilters();
     refreshSelected();

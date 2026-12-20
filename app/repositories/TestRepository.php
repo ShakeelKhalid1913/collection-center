@@ -62,18 +62,6 @@ class TestRepository
                     $this->db->execute($sql);
                 }
             }
-
-            // Ensure screening / serology tests (HIV, HBsAg, HCV, VDRL, H. Pylori, MP) are strictly Negative / Positive
-            $this->db->execute(
-                "UPDATE tests SET result_options = 'Negative, Positive', normal_range = 'Negative', reference_value = 'Negative', normal_value = 'Negative', category = 'Serology', result_type = 'options' 
-                 WHERE code IN ('ANTI-HIV-SCREENING', '030211', '00291', '00290', 'ANTI-HCV-SCREENING', 'HBSAG-SCREENING', 'VDRL-SCREENING', 'H-PYLORI-SCREENING', 'MP-MALARIA-PARASITE') OR name LIKE '%HIV%' OR name LIKE '%HCV%' OR name LIKE '%HBSAG%' OR name LIKE '%VDRL%' OR name LIKE '%PYLORI%' OR name LIKE '%Malaria%' OR name LIKE '%MP (%'"
-            );
-
-            // Ensure HbA1c is strictly numeric input field (never qualitative dropdown)
-            $this->db->execute(
-                "UPDATE tests SET result_type = 'numeric', result_options = NULL, unit = '%', reference_value = '< 5.7 %', normal_value = '< 5.7'
-                 WHERE code LIKE '%hba1c%' OR name LIKE '%hba1c%' OR name LIKE '%glycated%'"
-            );
         } catch (\Throwable $ignored) {
         }
     }
@@ -341,10 +329,18 @@ class TestRepository
                     [
                         'name' => $tName,
                         'code' => $tCode,
-                        'unit' => $test['unit'] ?? '—',
-                        'range' => $test['reference_value'] ?: ($test['normal_value'] ?: ($test['normal_range'] ?? '—')),
+                        'unit' => $test['unit'] ?? '',
+                        'range' => trim((string)($test['reference_value'] ?: ($test['normal_value'] ?: ($test['normal_range'] ?? '')))),
                     ]
                 );
+                if (trim((string)($test['reference_value'] ?? '')) === '' && trim((string)($test['normal_value'] ?? '')) === '') {
+                    $this->db->execute(
+                        "UPDATE results SET reference_range = ''
+                         WHERE (LOWER(test) = LOWER(:name) OR LOWER(test) = LOWER(:code))
+                           AND verified_at IS NULL",
+                        ['name' => $tName, 'code' => $tCode]
+                    );
+                }
             } else {
                 $paramNames = [];
                 foreach ($params as $p) {
@@ -375,39 +371,43 @@ class TestRepository
             return null;
         }
 
-        // 1) Exact code (case-insensitive)
+        // 1) Exact code (case-insensitive), preferring rows with parameters configured
         $row = $this->db->fetchOne(
             "SELECT t.*,
                     COALESCE(otp.price, t.price) AS price,
-                    COALESCE(otp.b2b_price, ROUND(COALESCE(otp.price, t.price) * 0.75, 0)) AS b2b_price
+                    COALESCE(otp.b2b_price, ROUND(COALESCE(otp.price, t.price) * 0.75, 0)) AS b2b_price,
+                    (SELECT COUNT(*) FROM test_parameters tp WHERE tp.test_id = t.id) AS param_count
              FROM tests t
              LEFT JOIN organization_test_prices otp 
                  ON otp.test_id = t.id AND otp.organization_id = :org_id
              WHERE UPPER(t.code) = UPPER(:code)
+             ORDER BY CASE WHEN t.organization_id = :org_pref THEN 0 ELSE 1 END, param_count DESC, t.id DESC
              LIMIT 1",
-            ['code' => $code, 'org_id' => $orgId]
+            ['code' => $code, 'org_id' => $orgId, 'org_pref' => $orgId]
         );
         if ($row) {
             return $row;
         }
 
-        // 2) Exact name
+        // 2) Exact name, preferring rows with parameters configured
         $row = $this->db->fetchOne(
             "SELECT t.*,
                     COALESCE(otp.price, t.price) AS price,
-                    COALESCE(otp.b2b_price, ROUND(COALESCE(otp.price, t.price) * 0.75, 0)) AS b2b_price
+                    COALESCE(otp.b2b_price, ROUND(COALESCE(otp.price, t.price) * 0.75, 0)) AS b2b_price,
+                    (SELECT COUNT(*) FROM test_parameters tp WHERE tp.test_id = t.id) AS param_count
              FROM tests t
              LEFT JOIN organization_test_prices otp 
                  ON otp.test_id = t.id AND otp.organization_id = :org_id
              WHERE t.name = :name
+             ORDER BY CASE WHEN t.organization_id = :org_pref THEN 0 ELSE 1 END, param_count DESC, t.id DESC
              LIMIT 1",
-            ['name' => $code, 'org_id' => $orgId]
+            ['name' => $code, 'org_id' => $orgId, 'org_pref' => $orgId]
         );
         if ($row) {
             return $row;
         }
 
-        // 2b) High-accuracy Serology Aliases (HIV, HCV, HBsAg, VDRL, etc.)
+        // 2b) High-accuracy Serology Aliases (only for bare shorthand names; never hijack ELISA / PCR / Quantitative)
         $cleanSearch = preg_replace('/[-\/_]+/', ' ', strtolower($code));
         $cleanSearch = preg_replace('/\s+/', ' ', trim((string)$cleanSearch));
 
@@ -416,40 +416,43 @@ class TestRepository
                 "SELECT t.*, COALESCE(otp.price, t.price) AS price, COALESCE(otp.b2b_price, ROUND(COALESCE(otp.price, t.price) * 0.75, 0)) AS b2b_price,
                         (SELECT COUNT(*) FROM test_parameters tp WHERE tp.test_id = t.id) AS param_count
                  FROM tests t LEFT JOIN organization_test_prices otp ON otp.test_id = t.id AND otp.organization_id = :org_id
-                 WHERE t.code = '030211' OR t.name LIKE '%Anti HIV Antibodies Elisa%' LIMIT 1",
+                 WHERE t.code = '030211' OR t.name LIKE '%Anti HIV Antibodies Elisa%'
+                 ORDER BY param_count DESC LIMIT 1",
                 ['org_id' => $orgId]
             );
             if ($row) return $row;
         }
-        if (preg_match('/^(anti\s*)?hiv(\s*(screening|rapid|test|1\s*2|antibodies|strip|card))?$/i', $cleanSearch) || preg_match('/\bhiv\b/i', $cleanSearch)) {
-            $row = $this->db->fetchOne(
-                "SELECT t.*, COALESCE(otp.price, t.price) AS price, COALESCE(otp.b2b_price, ROUND(COALESCE(otp.price, t.price) * 0.75, 0)) AS b2b_price,
-                        (SELECT COUNT(*) FROM test_parameters tp WHERE tp.test_id = t.id) AS param_count
-                 FROM tests t LEFT JOIN organization_test_prices otp ON otp.test_id = t.id AND otp.organization_id = :org_id
-                 WHERE t.code = 'ANTI-HIV-SCREENING' OR t.name = 'ANTI HIV SCREENING' LIMIT 1",
-                ['org_id' => $orgId]
-            );
-            if ($row) return $row;
-        }
-        if (preg_match('/^(anti\s*)?hcv(\s*(screening|rapid|test|antibodies|strip|card))?$/i', $cleanSearch) || preg_match('/\bhcv\b/i', $cleanSearch)) {
-            $row = $this->db->fetchOne(
-                "SELECT t.*, COALESCE(otp.price, t.price) AS price, COALESCE(otp.b2b_price, ROUND(COALESCE(otp.price, t.price) * 0.75, 0)) AS b2b_price,
-                        (SELECT COUNT(*) FROM test_parameters tp WHERE tp.test_id = t.id) AS param_count
-                 FROM tests t LEFT JOIN organization_test_prices otp ON otp.test_id = t.id AND otp.organization_id = :org_id
-                 WHERE t.code = 'ANTI-HCV-SCREENING' OR t.name = 'ANTI HCV SCREENING' LIMIT 1",
-                ['org_id' => $orgId]
-            );
-            if ($row) return $row;
-        }
-        if (preg_match('/^(hbs\s*ag|hbsag)(\s*(screening|rapid|test|strip|card))?$/i', $cleanSearch) || preg_match('/\bhbsag\b/i', $cleanSearch)) {
-            $row = $this->db->fetchOne(
-                "SELECT t.*, COALESCE(otp.price, t.price) AS price, COALESCE(otp.b2b_price, ROUND(COALESCE(otp.price, t.price) * 0.75, 0)) AS b2b_price,
-                        (SELECT COUNT(*) FROM test_parameters tp WHERE tp.test_id = t.id) AS param_count
-                 FROM tests t LEFT JOIN organization_test_prices otp ON otp.test_id = t.id AND otp.organization_id = :org_id
-                 WHERE t.code = 'HBSAG-SCREENING' OR t.name = 'HBSAG SCREENING' LIMIT 1",
-                ['org_id' => $orgId]
-            );
-            if ($row) return $row;
+        if (!preg_match('/\b(elisa|pcr|viral|quant|quantitative|rna|dna|titer|titre|igm|igg|hbeag|hbe\s*ag)\b/i', $cleanSearch)) {
+            if (preg_match('/^(anti\s*)?hiv(\s*(screening|rapid|test|1\s*2|antibodies|strip|card))?$/i', $cleanSearch)) {
+                $row = $this->db->fetchOne(
+                    "SELECT t.*, COALESCE(otp.price, t.price) AS price, COALESCE(otp.b2b_price, ROUND(COALESCE(otp.price, t.price) * 0.75, 0)) AS b2b_price,
+                            (SELECT COUNT(*) FROM test_parameters tp WHERE tp.test_id = t.id) AS param_count
+                     FROM tests t LEFT JOIN organization_test_prices otp ON otp.test_id = t.id AND otp.organization_id = :org_id
+                     WHERE t.code = 'ANTI-HIV-SCREENING' OR t.name = 'ANTI HIV SCREENING' LIMIT 1",
+                    ['org_id' => $orgId]
+                );
+                if ($row) return $row;
+            }
+            if (preg_match('/^(anti\s*)?hcv(\s*(screening|rapid|test|antibodies|strip|card))?$/i', $cleanSearch)) {
+                $row = $this->db->fetchOne(
+                    "SELECT t.*, COALESCE(otp.price, t.price) AS price, COALESCE(otp.b2b_price, ROUND(COALESCE(otp.price, t.price) * 0.75, 0)) AS b2b_price,
+                            (SELECT COUNT(*) FROM test_parameters tp WHERE tp.test_id = t.id) AS param_count
+                     FROM tests t LEFT JOIN organization_test_prices otp ON otp.test_id = t.id AND otp.organization_id = :org_id
+                     WHERE t.code = 'ANTI-HCV-SCREENING' OR t.name = 'ANTI HCV SCREENING' LIMIT 1",
+                    ['org_id' => $orgId]
+                );
+                if ($row) return $row;
+            }
+            if (preg_match('/^(hbs\s*ag|hbsag)(\s*(screening|rapid|test|strip|card))?$/i', $cleanSearch)) {
+                $row = $this->db->fetchOne(
+                    "SELECT t.*, COALESCE(otp.price, t.price) AS price, COALESCE(otp.b2b_price, ROUND(COALESCE(otp.price, t.price) * 0.75, 0)) AS b2b_price,
+                            (SELECT COUNT(*) FROM test_parameters tp WHERE tp.test_id = t.id) AS param_count
+                     FROM tests t LEFT JOIN organization_test_prices otp ON otp.test_id = t.id AND otp.organization_id = :org_id
+                     WHERE t.code = 'HBSAG-SCREENING' OR t.name = 'HBSAG SCREENING' LIMIT 1",
+                    ['org_id' => $orgId]
+                );
+                if ($row) return $row;
+            }
         }
 
         // 3) Smart prefix: "CBC" → "CBC (Complete Blood Count)", never "CBC For (Dengue)"

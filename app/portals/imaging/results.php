@@ -13,11 +13,12 @@ $scanNo = trim((string)($_GET['scan_no'] ?? $_POST['scan_no'] ?? ''));
 $labNo = trim((string)($_GET['lab_no'] ?? $_POST['lab_no'] ?? ''));
 $scan = $scanNo !== '' ? result_repo()->findImagingScan($scanNo) : null;
 
+$orgId = current_user()['organization_id'] ?? 'ORG-001';
+
 if (!$scan && $labNo !== '') {
-    $scan = db()->fetchOne("SELECT * FROM imaging_scans WHERE lab_no = :lab_no ORDER BY id DESC LIMIT 1", ['lab_no' => $labNo]);
+    $scan = db()->fetchOne("SELECT * FROM imaging_scans WHERE lab_no = :lab_no AND organization_id = :org ORDER BY id DESC LIMIT 1", ['lab_no' => $labNo, 'org' => $orgId]);
 }
 
-$orgId = current_user()['organization_id'] ?? 'ORG-001';
 $allScans = result_repo()->getImagingScans($orgId);
 
 if (!$scan) {
@@ -39,9 +40,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !empty($_POST['scan_no']
     $existingScan = result_repo()->findImagingScan($_POST['scan_no']);
     $scanLabNo = (string)($existingScan['lab_no'] ?? '');
     if ($scanLabNo !== '') {
-        $labEntry = lab_repo()->findByLabNo($scanLabNo);
-        if (!empty($labEntry['is_report_locked']) && !is_admin_user()) {
-            $message = flash_error('Security Lock: This report has been reviewed and locked. Modifying findings requires logging in with an Admin ID.');
+        $labEntry = lab_repo()->findByLabNo($scanLabNo, $orgId);
+        if (!empty($labEntry['is_report_locked'])) {
+            $message = flash_error(is_admin_user()
+                ? 'Report Lock: Findings fields are locked. Unlock the report from Admin first to edit findings. Viewing, printing, and PDF remain open.'
+                : 'Report Lock: Findings entry is locked. Only an Admin ID can unlock this report. You can still view, print, and download the PDF report.');
             $scan = $existingScan;
         }
     }
@@ -259,9 +262,22 @@ HTML;
         ? '<div class="p-2.5 bg-emerald-50 text-emerald-800 text-xs font-semibold rounded-xl border border-emerald-200 flex items-center gap-2"><i class="fa-solid fa-circle-check text-emerald-600"></i> Auto-loaded standard normal template for <strong>' . e($scan['study']) . '</strong>. Review findings and edit any abnormal lines before saving.</div>'
         : '';
 
+    $scanLabEntry = !empty($scan['lab_no']) ? lab_repo()->findByLabNo((string)$scan['lab_no'], $orgId) : null;
+    $isImagingReportLocked = !empty($scanLabEntry['is_report_locked']);
+    $imgLockBanner = $isImagingReportLocked
+        ? '<div class="p-3 bg-rose-50 text-rose-900 text-xs font-bold rounded-xl border border-rose-300 flex flex-wrap items-center justify-between gap-2"><span><i class="fa-solid fa-lock text-rose-600 mr-1.5"></i> Report Result Locked — Findings fields cannot be edited until unlocked by Admin. Viewing, printing, and PDF remain open.</span><a href="/portals/reports.php?scan_no=' . urlencode((string)$scan['scan_no']) . '" class="btn btn-primary text-xs py-1.5 px-3"><i class="fa-solid fa-file-medical mr-1"></i> View / Print Report</a></div>'
+        : '';
+    $imgFsOpen = $isImagingReportLocked ? '<fieldset disabled style="border:none;margin:0;padding:0;min-width:0;" class="space-y-4 opacity-85">' : '';
+    $imgFsClose = $isImagingReportLocked ? '</fieldset>' : '';
+    $imgSubmitBtn = $isImagingReportLocked
+        ? '<a href="/portals/reports.php?scan_no=' . urlencode((string)$scan['scan_no']) . '" class="btn btn-primary"><i class="fa-solid fa-print mr-1"></i> View / Print / PDF Report</a>'
+        : btn_submit('Save findings & generate report');
+
     $content .= card(
         '<form method="post" class="space-y-4 p-4 sm:p-6">' .
         '<input type="hidden" name="scan_no" value="' . e($scan['scan_no']) . '">' .
+        $imgLockBanner .
+        $imgFsOpen .
         '<div class="grid gap-4 sm:grid-cols-2">' .
         '<div><label class="field-label">Reporting Doctor / Consultant Radiologist</label><select name="rad" class="field text-sm font-semibold">' . $radSelectHtml . '</select></div>' .
         form_field('Or Custom Doctor Name (Switch Doctor)', 'rad_custom', 'text', null, 'Type any doctor name to switch', true) .
@@ -327,13 +343,19 @@ HTML;
         '        <button type="button" onclick="changePadSize(0)" title="Default Text Size (A)" class="px-2 py-0.5 text-xs font-bold text-slate-800 hover:bg-slate-100 rounded border-x border-slate-200">A</button>' .
         '        <button type="button" onclick="changePadSize(1)" title="Larger Text (A+)" class="px-2 py-0.5 text-xs font-bold text-slate-900 hover:bg-slate-100 rounded">A+</button>' .
         '      </div>' .
+        '      <div class="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs ml-1">' .
+        '        <button type="button" data-pad-align="left" onclick="changePadAlign(\'left\')" title="Align Left" class="pad-align-btn px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-100 rounded"><i class="fa-solid fa-align-left"></i></button>' .
+        '        <button type="button" data-pad-align="center" onclick="changePadAlign(\'center\')" title="Align Center" class="pad-align-btn px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-100 rounded border-x border-slate-200"><i class="fa-solid fa-align-center"></i></button>' .
+        '        <button type="button" data-pad-align="right" onclick="changePadAlign(\'right\')" title="Align Right" class="pad-align-btn px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-100 rounded"><i class="fa-solid fa-align-right"></i></button>' .
+        '      </div>' .
         '    </div>' .
         '  </div>' .
         '  <textarea id="imaging-findings-ta" name="findings" rows="15" class="field text-sm font-mono leading-relaxed rounded-t-none border-t-0" placeholder="Describe findings (Organ dimensions, parenchymal echotexture, lung fields, bone alignment, signal intensities...)">' . e($initialFindings) . '</textarea>' .
         '</div>' .
         '<div><label class="field-label font-bold text-slate-900">Impression / Conclusion</label><textarea id="imaging-impression-ta" name="impression" rows="3" class="field text-sm font-semibold" placeholder="Diagnostic impression (e.g. Normal study, no focal lesion seen.)">' . e($initialImpression) . '</textarea></div>' .
+        $imgFsClose .
         '<div class="pt-2 flex flex-wrap items-center gap-3">' .
-        btn_submit('Save findings & generate report') .
+        $imgSubmitBtn .
         '<a href="/portals/pending-scans.php" class="btn btn-secondary">Back to pending</a>' .
         '</div>' .
         '</form>'
@@ -431,6 +453,21 @@ function changePadSize(delta) {
     ta.style.fontSize = currentPadSize + 'px';
     ta.style.lineHeight = (currentPadSize * 1.5) + 'px';
     try { localStorage.setItem('lab_findings_pad_size', currentPadSize); } catch(e){}
+}
+
+function changePadAlign(align) {
+    const fTa = document.getElementById('imaging-findings-ta');
+    const iTa = document.getElementById('imaging-impression-ta');
+    if (fTa) fTa.style.textAlign = align;
+    if (iTa) iTa.style.textAlign = align;
+    document.querySelectorAll('.pad-align-btn').forEach(btn => {
+        if (btn.getAttribute('data-pad-align') === align) {
+            btn.classList.add('bg-teal-100', 'text-teal-900', 'font-bold');
+        } else {
+            btn.classList.remove('bg-teal-100', 'text-teal-900', 'font-bold');
+        }
+    });
+    try { localStorage.setItem('lab_findings_pad_align', align); } catch(e){}
 }
 
 document.addEventListener('DOMContentLoaded', () => {

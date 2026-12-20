@@ -109,7 +109,20 @@ if ($tab === 'history') {
         $paid = (float)$d['paid'];
         $disc = (float)$d['discount'];
 
-        $collectForm = <<<HTML
+        if (!empty($d['is_bill_locked'])) {
+            $safeLabUrl = urlencode((string)$d['lab_no']);
+            $collectForm = <<<HTML
+            <div class="flex items-center gap-2">
+                <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 text-xs font-bold" title="Bill is locked. Unlock from Admin first to change payment.">
+                    <i class="fa-solid fa-lock text-rose-600"></i> Bill Locked
+                </span>
+                <a href="/portals/receipts.php?lab_no={$safeLabUrl}" class="p-1 text-slate-500 hover:text-slate-800 text-xs" title="View / Unlock Bill">
+                    <i class="fa-solid fa-receipt"></i>
+                </a>
+            </div>
+HTML;
+        } else {
+            $collectForm = <<<HTML
         <form method="post" class="flex items-center gap-1.5" onsubmit="return confirm('Confirm payment collection of PKR ' + this.pay_amount.value + ' for {$d['lab_no']}?');">
             <input type="hidden" name="action" value="collect_payment">
             <input type="hidden" name="lab_no" value="{$d['lab_no']}">
@@ -122,6 +135,7 @@ if ($tab === 'history') {
             </a>
         </form>
 HTML;
+        }
 
         $rows[] = [
             '<strong class="text-teal-800 font-mono text-xs">' . e($d['lab_no']) . '</strong>',

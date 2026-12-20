@@ -22,6 +22,7 @@ $validReportTypes = [
     'dues'             => 'Patient Outstanding Dues & Recovery Report',
     'test_volume'      => 'Test Wise Volume & Revenue Report',
     'doctor_referrals' => 'Doctor Referral & Commission Report',
+    'radiology_shares' => 'Radiology Doctor Shares (US / X-Ray / ECG / CT / MRI)',
     'daily_business'   => 'Day Wise Business & Rate List Report',
     'expenses'         => 'Expense & Outflow Report',
     'pnl_summary'      => 'Executive Profit & Loss Summary',
@@ -110,16 +111,21 @@ $labAddress = $settings['address'] ?? '';
 // DATA EXTRACTION (MariaDB)
 // ==========================================
 
-// 1. Lab Entries
+// Ensure due_payments table exists
+dues_repo();
+
+// 1. Lab Entries (paid_at_booking excludes later due_payments so recoveries count on their collection date)
 $sqlLab = "SELECT 'Laboratory' AS default_dept, le.id, le.lab_no AS ref_no, le.patient_id, le.patient_name,
-                  le.tests AS study_title, le.amount, le.paid, le.discount,
+                  le.tests AS study_title, le.amount,
+                  GREATEST(0, le.paid - COALESCE((SELECT SUM(dp.amount_paid) FROM due_payments dp WHERE dp.lab_no = le.lab_no AND dp.organization_id = le.organization_id), 0)) AS paid,
+                  le.discount,
                   le.status, le.created_at, le.created_by, le.doctor, le.branch, le.branch_id,
                   COALESCE(le.modality, 'Laboratory') AS dept,
                   COALESCE(p.phone, '—') AS patient_phone,
                   COALESCE(p.age, '—') AS patient_age,
                   COALESCE(p.gender, '—') AS patient_gender
            FROM lab_entries le
-           LEFT JOIN patients p ON (p.id = le.patient_id OR p.patient_no = le.patient_id)
+           LEFT JOIN patients p ON p.organization_id = le.organization_id AND (p.id = le.patient_id OR p.patient_no = le.patient_id)
            WHERE le.organization_id = :org AND DATE(le.created_at) BETWEEN :dt_from AND :dt_to";
 $paramsLab = [':org' => $orgId, ':dt_from' => $dateFrom, ':dt_to' => $dateTo];
 
@@ -145,7 +151,7 @@ $sqlImg = "SELECT s.modality AS default_dept, s.id, s.scan_no AS ref_no, s.patie
                   COALESCE(p.gender, '—') AS patient_gender,
                   s.lab_no
            FROM imaging_scans s
-           LEFT JOIN patients p ON (p.id = s.patient_id OR p.patient_no = s.patient_id)
+           LEFT JOIN patients p ON p.organization_id = s.organization_id AND (p.id = s.patient_id OR p.patient_no = s.patient_id)
            WHERE s.organization_id = :org AND (
                (s.scan_date IS NOT NULL AND s.scan_date BETWEEN :dt_from AND :dt_to)
                OR (s.scan_date IS NULL AND DATE(s.created_at) BETWEEN :dt_from2 AND :dt_to2)
@@ -358,11 +364,11 @@ if ($userFilter !== '') {
 $sqlExp .= " ORDER BY e.expense_date DESC, e.created_at DESC";
 $rawExpenses = db()->fetchAll($sqlExp, $paramsExp);
 
-// 4. Doctor Shares & Commissions map
-$rawShares = db()->fetchAll("SELECT doctor_name, commission_percent FROM doctor_shares WHERE organization_id = :org", [':org' => $orgId]);
+// 4. Doctor Shares & Commissions map (separate Laboratory and Radiology rules)
+$doctorShareMap = doctor_share_repo()->getShareMap($orgId);
 $doctorCommissionMap = [];
-foreach ($rawShares as $ds) {
-    $doctorCommissionMap[trim(mb_strtolower($ds['doctor_name']))] = (float)$ds['commission_percent'];
+foreach ($doctorShareMap['laboratory'] as $k => $rule) {
+    $doctorCommissionMap[$k] = (float)($rule['commission_percent'] ?? 0);
 }
 
 // 5. Test catalog prices map
@@ -372,6 +378,62 @@ foreach ($rawCatalogTests as $ct) {
     $testCatalogPriceMap[trim(mb_strtolower($ct['name']))] = [
         'category' => $ct['category'] ?: 'Laboratory',
         'price' => (float)$ct['price'],
+    ];
+}
+
+// 2b. Due Payments Collected in Date Range (counted on payment_date, not booking date)
+$sqlDueRec = "SELECT dp.lab_no AS ref_no, dp.patient_id, dp.patient_name, dp.amount_paid AS paid,
+                     dp.payment_date AS created_at, dp.collected_by AS created_by, dp.receipt_no,
+                     le.doctor, le.tests AS original_tests, le.created_at AS booked_at,
+                     COALESCE(p.phone, '—') AS patient_phone, COALESCE(p.age, '—') AS patient_age, COALESCE(p.gender, '—') AS patient_gender
+              FROM due_payments dp
+              LEFT JOIN lab_entries le ON le.lab_no = dp.lab_no AND le.organization_id = dp.organization_id
+              LEFT JOIN patients p ON p.organization_id = dp.organization_id AND (p.id = dp.patient_id OR p.patient_no = dp.patient_id)
+              WHERE dp.organization_id = :org AND DATE(dp.payment_date) BETWEEN :dt_from AND :dt_to";
+$paramsDueRec = [':org' => $orgId, ':dt_from' => $dateFrom, ':dt_to' => $dateTo];
+if ($doctorFilter !== '') {
+    $sqlDueRec .= " AND le.doctor = :doc_due";
+    $paramsDueRec[':doc_due'] = $doctorFilter;
+}
+if ($userFilter !== '') {
+    $sqlDueRec .= " AND dp.collected_by = :user_due";
+    $paramsDueRec[':user_due'] = $userFilter;
+}
+foreach (db()->fetchAll($sqlDueRec, $paramsDueRec) as $dpr) {
+    $origTests = trim((string)($dpr['original_tests'] ?? ''));
+    $bookedRaw = trim((string)($dpr['booked_at'] ?? ''));
+    $bookedFmt = ($bookedRaw !== '' && strtotime($bookedRaw)) ? date('d-M-Y h:i A', strtotime($bookedRaw)) : '';
+    $rcpNo = trim((string)($dpr['receipt_no'] ?? ''));
+    $studyLabel = 'DUE RECOVERY';
+    if ($origTests !== '') {
+        $studyLabel .= ' · ' . $origTests;
+    }
+    if ($bookedFmt !== '') {
+        $studyLabel .= ' · Test done / due on ' . $bookedFmt;
+    }
+    if ($rcpNo !== '') {
+        $studyLabel .= ' (' . $rcpNo . ')';
+    }
+    $allTransactions[] = [
+        'source'         => 'Due Recovery',
+        'dept'           => 'Due Recovery',
+        'ref_no'         => (string)$dpr['ref_no'],
+        'patient_id'     => (string)($dpr['patient_id'] ?: '—'),
+        'patient_name'   => (string)$dpr['patient_name'],
+        'patient_phone'  => (string)$dpr['patient_phone'],
+        'patient_age'    => (string)$dpr['patient_age'],
+        'patient_gender' => (string)$dpr['patient_gender'],
+        'study_title'    => $studyLabel,
+        'doctor'         => (string)($dpr['doctor'] ?: 'Self / Walk-in'),
+        'created_by'     => (string)($dpr['created_by'] ?: 'Reception / Staff'),
+        'created_at'     => (string)$dpr['created_at'],
+        'date'           => substr((string)$dpr['created_at'], 0, 10),
+        'status'         => 'paid',
+        'amount'         => 0.0,
+        'discount'       => 0.0,
+        'net'            => 0.0,
+        'paid'           => (float)($dpr['paid'] ?? 0),
+        'due'            => 0.0,
     ];
 }
 
@@ -665,27 +727,45 @@ switch ($reportType) {
         break;
 
     case 'doctor_referrals':
-        $reportColumns = ['#', 'Referring Doctor / Consultant', 'Referred Patients', 'Gross Business (Rs.)', 'Discounts (Rs.)', 'Net Business (Rs.)', 'Commission Rate (%)', 'Doctor Share / Commission (Rs.)', 'Hospital / Lab Net (Rs.)'];
+        $reportColumns = ['#', 'Referring Doctor / Consultant', 'Referred Patients', 'Gross Business (Rs.)', 'Discounts (Rs.)', 'Net Business (Rs.)', 'Lab Share (Rs.)', 'Radiology Share (Rs.)', 'Total Doctor Share (Rs.)', 'Hospital / Lab Net (Rs.)'];
         $byDoc = [];
         foreach ($allTransactions as $t) {
             $doc = $t['doctor'] ?: 'Walk-in / Direct';
             if (!isset($byDoc[$doc])) {
-                $byDoc[$doc] = ['doctor' => $doc, 'patients' => 0, 'gross' => 0.0, 'discount' => 0.0, 'net' => 0.0];
+                $byDoc[$doc] = ['doctor' => $doc, 'patients' => 0, 'gross' => 0.0, 'discount' => 0.0, 'net' => 0.0, 'lab_share' => 0.0, 'rad_share' => 0.0];
             }
             $byDoc[$doc]['patients']++;
             $byDoc[$doc]['gross'] += $t['amount'];
             $byDoc[$doc]['discount'] += $t['discount'];
             $byDoc[$doc]['net'] += $t['net'];
+
+            $lowerDoc = trim(mb_strtolower($doc));
+            $isLabTx = (($t['source'] ?? '') === 'Laboratory');
+            if ($isLabTx) {
+                $rule = $doctorShareMap['laboratory'][$lowerDoc] ?? null;
+                if ($rule) {
+                    $byDoc[$doc]['lab_share'] += \App\Repositories\DoctorShareRepository::calculateShare($rule, (float)$t['net'], 1);
+                } elseif (!str_contains($lowerDoc, 'walk') && !str_contains($lowerDoc, 'self')) {
+                    $byDoc[$doc]['lab_share'] += round(((float)$t['net'] * 15.0) / 100, 0);
+                }
+            } else {
+                $rule = $doctorShareMap['radiology'][$lowerDoc] ?? null;
+                if ($rule) {
+                    $byDoc[$doc]['rad_share'] += \App\Repositories\DoctorShareRepository::calculateShare($rule, (float)$t['net'], 1);
+                }
+            }
         }
         uasort($byDoc, fn($a, $b) => $b['gross'] <=> $a['gross']);
         $idx = 1;
+        $totLabShare = 0.0;
+        $totRadShare = 0.0;
         $totDocShare = 0.0;
         $totHospNet = 0.0;
         foreach ($byDoc as $doc => $r) {
-            $lowerDoc = trim(mb_strtolower($doc));
-            $commPct = $doctorCommissionMap[$lowerDoc] ?? (str_contains($lowerDoc, 'walk') ? 0.0 : 15.0);
-            $docShare = round(($r['net'] * $commPct) / 100, 2);
+            $docShare = $r['lab_share'] + $r['rad_share'];
             $hospNet = max(0.0, $r['net'] - $docShare);
+            $totLabShare += $r['lab_share'];
+            $totRadShare += $r['rad_share'];
             $totDocShare += $docShare;
             $totHospNet += $hospNet;
             $reportRows[] = [
@@ -695,7 +775,8 @@ switch ($reportType) {
                 number_format($r['gross'], 2),
                 number_format($r['discount'], 2),
                 number_format($r['net'], 2),
-                $commPct . '%',
+                number_format($r['lab_share'], 2),
+                number_format($r['rad_share'], 2),
                 number_format($docShare, 2),
                 number_format($hospNet, 2),
             ];
@@ -707,9 +788,81 @@ switch ($reportType) {
             number_format($totalGross, 2),
             number_format($totalDiscount, 2),
             number_format($totalNet, 2),
-            '—',
+            number_format($totLabShare, 2),
+            number_format($totRadShare, 2),
             number_format($totDocShare, 2),
             number_format($totHospNet, 2),
+        ];
+        break;
+
+    case 'radiology_shares':
+        $reportColumns = ['#', 'Radiology Doctor', 'Studies', 'Gross (Rs.)', 'Discounts (Rs.)', 'Net (Rs.)', 'Share Rule', 'Radiology Share (Rs.)', 'Center Net (Rs.)'];
+        $byRadDoc = [];
+        $radTotGross = 0.0;
+        $radTotDisc = 0.0;
+        $radTotNet = 0.0;
+        $radTotStudies = 0;
+        foreach ($allTransactions as $t) {
+            if (($t['source'] ?? '') === 'Laboratory') {
+                continue;
+            }
+            $doc = $t['doctor'] ?: 'Consultant / Self';
+            if (!isset($byRadDoc[$doc])) {
+                $byRadDoc[$doc] = ['studies' => 0, 'gross' => 0.0, 'discount' => 0.0, 'net' => 0.0, 'share' => 0.0];
+            }
+            $byRadDoc[$doc]['studies']++;
+            $byRadDoc[$doc]['gross'] += $t['amount'];
+            $byRadDoc[$doc]['discount'] += $t['discount'];
+            $byRadDoc[$doc]['net'] += $t['net'];
+            $radTotStudies++;
+            $radTotGross += $t['amount'];
+            $radTotDisc += $t['discount'];
+            $radTotNet += $t['net'];
+
+            $lowerDoc = trim(mb_strtolower($doc));
+            $rule = $doctorShareMap['radiology'][$lowerDoc] ?? null;
+            if ($rule) {
+                $byRadDoc[$doc]['share'] += \App\Repositories\DoctorShareRepository::calculateShare($rule, (float)$t['net'], 1);
+            }
+        }
+        uasort($byRadDoc, fn($a, $b) => $b['net'] <=> $a['net']);
+        $idx = 1;
+        $totRadOnlyShare = 0.0;
+        $totRadCenterNet = 0.0;
+        foreach ($byRadDoc as $doc => $r) {
+            $lowerDoc = trim(mb_strtolower($doc));
+            $rule = $doctorShareMap['radiology'][$lowerDoc] ?? null;
+            $ruleLabel = 'Not Set';
+            if ($rule) {
+                $ruleLabel = ($rule['share_type'] === 'fixed')
+                    ? ('Rs ' . number_format($rule['fixed_amount'], 0) . ' / study')
+                    : (number_format($rule['commission_percent'], 1) . '%');
+            }
+            $centerNet = max(0.0, $r['net'] - $r['share']);
+            $totRadOnlyShare += $r['share'];
+            $totRadCenterNet += $centerNet;
+            $reportRows[] = [
+                $idx++,
+                $doc,
+                number_format($r['studies']),
+                number_format($r['gross'], 2),
+                number_format($r['discount'], 2),
+                number_format($r['net'], 2),
+                $ruleLabel,
+                number_format($r['share'], 2),
+                number_format($centerNet, 2),
+            ];
+        }
+        $reportTotals = [
+            'Total',
+            count($byRadDoc) . ' Radiology Doctors',
+            number_format($radTotStudies),
+            number_format($radTotGross, 2),
+            number_format($radTotDisc, 2),
+            number_format($radTotNet, 2),
+            '—',
+            number_format($totRadOnlyShare, 2),
+            number_format($totRadCenterNet, 2),
         ];
         break;
 

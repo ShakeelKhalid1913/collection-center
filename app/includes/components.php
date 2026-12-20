@@ -17,7 +17,8 @@ function data_table(array $headers, array $rows): string
 {
     $thead = '';
     foreach ($headers as $h) {
-        $thead .= '<th class="py-3.5 px-4 text-[11px] font-extrabold uppercase tracking-wider text-slate-400 bg-slate-50/70 border-b border-slate-100">' . e($h) . '</th>';
+        $headerContent = str_contains((string)$h, '<') ? (string)$h : e((string)$h);
+        $thead .= '<th class="py-3.5 px-4 text-[11px] font-extrabold uppercase tracking-wider text-slate-400 bg-slate-50/70 border-b border-slate-100">' . $headerContent . '</th>';
     }
 
     $tbody = '';
@@ -111,12 +112,18 @@ function catalog_picker(string $mode = 'all', array $selectedNames = []): string
     foreach ($selectedNames as $n) {
         $n = trim((string)$n);
         if ($n !== '') {
-            $selectedLookup[strtolower($n)] = true;
+            $selectedLookup[strtolower($n)] = $n;
         }
     }
     $items = [];
+    $seenNames = [];
 
     foreach (mock('mock_packages') as $pkg) {
+        $pKey = strtolower(trim((string)$pkg['name']));
+        if ($pKey === '' || isset($seenNames[$pKey])) {
+            continue;
+        }
+        $seenNames[$pKey] = true;
         $items[] = [
             'dept' => 'packages',
             'dept_label' => 'Packages',
@@ -129,6 +136,11 @@ function catalog_picker(string $mode = 'all', array $selectedNames = []): string
     }
 
     foreach (mock('mock_tests') as $t) {
+        $tKey = strtolower(trim((string)($t['name'] ?? '')));
+        if ($tKey === '' || isset($seenNames[$tKey])) {
+            continue;
+        }
+        $seenNames[$tKey] = true;
         $cat = (string)($t['category'] ?? 'Other');
         $b2b = (int)($t['b2b_price'] ?? round(((float)$t['price']) * 0.75));
         $items[] = [
@@ -141,6 +153,23 @@ function catalog_picker(string $mode = 'all', array $selectedNames = []): string
             'b2b_price' => $b2b,
             'search' => strtolower($t['name'] . ' ' . $t['code'] . ' ' . $cat),
         ];
+    }
+
+    // Ensure any already-booked test not present in catalog is still visible & removable
+    foreach ($selectedLookup as $sKey => $sOrig) {
+        if (!isset($seenNames[$sKey])) {
+            $seenNames[$sKey] = true;
+            $items[] = [
+                'dept' => 'other',
+                'dept_label' => 'Other',
+                'name' => $sOrig,
+                'code' => '',
+                'meta' => 'Booked Test',
+                'price' => 0,
+                'b2b_price' => 0,
+                'search' => strtolower($sOrig),
+            ];
+        }
     }
 
     $deptCounts = [];
@@ -194,7 +223,8 @@ function catalog_picker(string $mode = 'all', array $selectedNames = []): string
             . '<span class="catalog-hit__price">' . e(format_money((float)$it['price'])) . '</span>'
             . '</button>';
 
-        $isSelected = isset($selectedLookup[strtolower($it['name'])]);
+        $isSelected = isset($selectedLookup[strtolower($it['name'])])
+            || ($it['code'] !== '' && isset($selectedLookup[strtolower($it['code'])]));
         $checked = $isSelected ? ' checked' : '';
         $rowHidden = $isSelected ? '' : ' hidden';
 
@@ -216,9 +246,14 @@ function catalog_picker(string $mode = 'all', array $selectedNames = []): string
         <div class="catalog-type-list">{$typeNav}</div>
     </aside>
     <div class="catalog-pick">
-        <p class="catalog-pane-label">Search &amp; add test</p>
+        <div class="mb-2 flex items-center gap-2">
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-600 text-white text-xs font-extrabold tracking-wide shadow-2xs">
+                <i class="fa-solid fa-magnifying-glass text-[11px]"></i> Search &amp; Add Test
+            </span>
+            <span class="text-[11px] font-semibold text-teal-700">Type test name or code below to add</span>
+        </div>
         <div class="catalog-search-wrap">
-            <input type="search" class="field catalog-search-input" placeholder="Search any test by name or code (e.g. CBC, sugar, lipid)…" data-catalog-search autocomplete="off">
+            <input type="search" class="field catalog-search-input border-2 border-teal-500 bg-teal-50/40 focus:bg-white focus:border-teal-600 focus:ring-4 focus:ring-teal-500/15 font-semibold text-slate-900 placeholder:text-teal-700/60" placeholder="Search any test by name or code (e.g. CBC, sugar, lipid)…" data-catalog-search autocomplete="off">
         </div>
         <div class="catalog-hits" data-catalog-hits>
             {$searchHits}
@@ -296,6 +331,27 @@ function billing_panel(float $initialDiscount = 0, float $initialPaid = 0): stri
         <p class="billing-hint text-[11px] text-slate-400">Click 30% or 50% for instant calculation. Balance updates live.</p>
     </div>
     HTML;
+}
+
+function build_report_pdf_filename(array $patient, ?array $entry, string $labNo = ''): string
+{
+    $rawName = trim((string)($patient['name'] ?? ($entry['patient_name'] ?? '')));
+    $rawMr = trim((string)($patient['id'] ?? ($entry['patient_id'] ?? '')));
+    $rawLab = trim($labNo !== '' ? $labNo : (string)($entry['lab_no'] ?? ''));
+
+    $clean = static function (string $val): string {
+        $val = preg_replace('/[\\\\\/:*?"<>|]+/', '', $val) ?? '';
+        $val = preg_replace('/\s+/', ' ', $val) ?? '';
+        return trim($val, " .-_");
+    };
+
+    $parts = array_values(array_filter([
+        $clean($rawName),
+        $clean($rawMr),
+        $clean($rawLab),
+    ], static fn (string $p): bool => $p !== '' && $p !== '—'));
+
+    return $parts ? implode(' - ', $parts) : 'report-preview';
 }
 
 function report_actions(string $patientPhone, string $reportUrl = '', string $pdfFilename = 'lab-report', string $currentFormat = 'graph'): string
@@ -462,73 +518,24 @@ function doctor_input_field(
 
     $orgId = current_user()['organization_id'] ?? 'ORG-001';
 
-    // 1. Fetch saved / recent clinic doctors from doctor_shares (ordered by updated_at DESC so most recent is at the very top)
+    // Fetch organization doctors from the central doctors table
     $savedDoctors = [];
-    $seen = [];
-    try {
-        $shares = db()->fetchAll(
-            "SELECT doctor_name FROM doctor_shares WHERE organization_id = :org AND is_active = 1 ORDER BY updated_at DESC, created_at DESC",
-            ['org' => $orgId]
-        );
-        foreach ($shares as $s) {
-            $d = trim((string)$s['doctor_name']);
-            $k = strtolower($d);
-            if ($d !== '' && !isset($seen[$k])) {
-                $seen[$k] = true;
-                $savedDoctors[] = $d;
-            }
-        }
-    } catch (\Throwable) {}
-
-    // 2. Also fetch any distinct doctors recently used in lab_entries
-    try {
-        $labDocs = db()->fetchAll(
-            "SELECT doctor FROM lab_entries WHERE organization_id = :org AND doctor IS NOT NULL AND TRIM(doctor) != '' AND doctor NOT LIKE '%Walk-in%' AND doctor NOT LIKE '%Self%' GROUP BY doctor ORDER BY MAX(created_at) DESC LIMIT 20",
-            ['org' => $orgId]
-        );
-        foreach ($labDocs as $ld) {
-            $d = trim((string)$ld['doctor']);
-            $k = strtolower($d);
-            if ($d !== '' && !isset($seen[$k])) {
-                $seen[$k] = true;
-                $savedDoctors[] = $d;
-            }
-        }
-    } catch (\Throwable) {}
-
-    // 3. Organization staff doctors / signatories (strictly this organization)
     $staffDoctors = [];
     try {
-        $sigs = db()->fetchAll(
-            "SELECT name, designation FROM report_signatories WHERE organization_id = :org AND is_active = 1 ORDER BY sort_order ASC, name ASC",
-            ['org' => $orgId]
-        );
-        foreach ($sigs as $s) {
-            $d = trim((string)($s['name'] ?? ''));
-            $k = strtolower($d);
-            if ($d !== '' && $k !== 'walk-in / self' && !isset($seen[$k])) {
-                $seen[$k] = true;
-                $desig = trim((string)($s['designation'] ?? ''));
-                $staffDoctors[] = [
-                    'name' => $d,
-                    'label' => $d . ($desig !== '' ? ' (' . $desig . ')' : '')
-                ];
+        $rows = doctor_repo()->getAll($orgId, true);
+        foreach ($rows as $r) {
+            $d = trim((string)($r['name'] ?? ''));
+            if ($d === '') {
+                continue;
             }
-        }
-        $emps = db()->fetchAll(
-            "SELECT full_name, designation FROM employees WHERE organization_id = :org AND is_active = 1 AND (full_name LIKE 'Dr%' OR designation LIKE '%Doctor%' OR designation LIKE '%Consultant%' OR designation LIKE '%Pathologist%' OR designation LIKE '%Radiologist%') ORDER BY full_name ASC",
-            ['org' => $orgId]
-        );
-        foreach ($emps as $em) {
-            $d = trim((string)($em['full_name'] ?? ''));
-            $k = strtolower($d);
-            if ($d !== '' && $k !== 'walk-in / self' && !isset($seen[$k])) {
-                $seen[$k] = true;
-                $desig = trim((string)($em['designation'] ?? ''));
+            $spec = trim((string)($r['specialty'] ?? ''));
+            if ($spec !== '') {
                 $staffDoctors[] = [
                     'name' => $d,
-                    'label' => $d . ($desig !== '' ? ' (' . $desig . ')' : '')
+                    'label' => $d . ' (' . $spec . ')'
                 ];
+            } else {
+                $savedDoctors[] = $d;
             }
         }
     } catch (\Throwable) {}

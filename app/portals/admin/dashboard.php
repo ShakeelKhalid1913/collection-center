@@ -247,6 +247,18 @@ ob_start();
                         <div class="text-xs text-rose-100 font-medium mt-1" dir="rtl" style="font-family: 'Noto Sans Arabic', 'Noto Nastaliq Urdu', Tahoma, sans-serif;">تمام لاک شدہ بل اور رپورٹ ان لاک کنٹرول</div>
                     </div>
                 </a>
+
+                <!-- 5. Delete Entry -->
+                <a href="/portals/delete-entry.php" class="group flex items-center gap-3.5 p-4 rounded-2xl bg-slate-900 text-white hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 border border-slate-700 min-h-[88px]">
+                    <i class="fa-solid fa-trash-can text-3xl text-rose-400 shrink-0 group-hover:scale-105 transition-transform"></i>
+                    <div class="min-w-0">
+                        <div class="font-bold text-sm sm:text-base text-white leading-tight flex items-center gap-1.5">
+                            Delete Lab Entry
+                            <span class="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[9px] font-black uppercase">Admin</span>
+                        </div>
+                        <div class="text-xs text-slate-300 font-medium mt-1" dir="rtl" style="font-family: 'Noto Sans Arabic', 'Noto Nastaliq Urdu', Tahoma, sans-serif;">مریض کی انٹری، بل اور رزلٹ مستقل ڈیلیٹ کریں</div>
+                    </div>
+                </a>
             </div>
         </div>
 
@@ -272,6 +284,10 @@ ob_start();
             <a href="/portals/locked-records.php" class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-sm transition-colors">
                 <i class="fa-solid fa-lock text-white text-xs"></i>
                 <span>Locked Bills &amp; Reports</span>
+            </a>
+            <a href="/portals/delete-entry.php" class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 font-bold text-xs border border-rose-300 shadow-2xs transition-colors">
+                <i class="fa-solid fa-trash-can text-rose-600 text-xs"></i>
+                <span>Delete Entry</span>
             </a>
             <a href="/portals/users.php" class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-sm transition-colors">
                 <i class="fa-solid fa-user-plus text-[#c2f13c] text-xs"></i>
@@ -372,6 +388,18 @@ ob_start();
                             <span class="px-1.5 py-0.5 rounded-md bg-white text-rose-700 text-[9px] font-black uppercase">Admin</span>
                         </div>
                         <div class="text-xs text-rose-100 font-medium mt-1" dir="rtl" style="font-family: 'Noto Sans Arabic', 'Noto Nastaliq Urdu', Tahoma, sans-serif;">لاک بل اور رپورٹ ان لاک کنٹرول</div>
+                    </div>
+                </a>
+
+                <!-- 4. Delete Lab Entry -->
+                <a href="/portals/delete-entry.php" class="group flex items-center gap-3.5 p-4 rounded-2xl bg-slate-900 text-white hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 border border-slate-700 min-h-[88px]">
+                    <i class="fa-solid fa-trash-can text-3xl text-rose-400 shrink-0 group-hover:scale-105 transition-transform"></i>
+                    <div class="min-w-0">
+                        <div class="font-bold text-sm sm:text-base text-white leading-tight flex items-center gap-1.5">
+                            Delete Lab Entry
+                            <span class="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[9px] font-black uppercase">Admin</span>
+                        </div>
+                        <div class="text-xs text-slate-300 font-medium mt-1" dir="rtl" style="font-family: 'Noto Sans Arabic', 'Noto Nastaliq Urdu', Tahoma, sans-serif;">مریض کی انٹری، بل اور رزلٹ مستقل ڈیلیٹ کریں</div>
                     </div>
                 </a>
             </div>

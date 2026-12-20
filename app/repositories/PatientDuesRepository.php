@@ -90,6 +90,10 @@ class PatientDuesRepository
             return ['success' => false, 'error' => 'Lab entry not found.'];
         }
 
+        if (!empty($entry['is_bill_locked'])) {
+            return ['success' => false, 'error' => 'Security Lock: This bill is locked. Payment cannot be changed until an Admin unlocks the bill.'];
+        }
+
         $total = (float)$entry['amount'];
         $paid = (float)($entry['paid'] ?? 0);
         $discount = (float)($entry['discount'] ?? 0);
@@ -121,7 +125,7 @@ class PatientDuesRepository
             "INSERT INTO due_payments (
                 id, organization_id, lab_no, patient_id, patient_name, amount_paid, previous_due, remaining_due, payment_mode, receipt_no, notes, collected_by, payment_date
             ) VALUES (
-                :id, :org_id, :lab_no, :patient_id, :patient_name, :amount_paid, :previous_due, :remaining_due, :payment_mode, :receipt_no, :notes, :collected_by, NOW()
+                :id, :org_id, :lab_no, :patient_id, :patient_name, :amount_paid, :previous_due, :remaining_due, :payment_mode, :receipt_no, :notes, :collected_by, :payment_date
             )",
             [
                 'id' => $paymentId,
@@ -136,6 +140,7 @@ class PatientDuesRepository
                 'receipt_no' => $receiptNo,
                 'notes' => $notes,
                 'collected_by' => $userId,
+                'payment_date' => date('Y-m-d H:i:s'),
             ]
         );
 

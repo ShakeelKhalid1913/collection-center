@@ -9,6 +9,59 @@ function e(?string $value): string
     return htmlspecialchars($value ?? '', ENT_QUOTES, 'UTF-8');
 }
 
+/**
+ * Strip redundant salutation title prefixes from a patient's full_name
+ * so saving or combining title + full_name never produces "Mr Mr Kumail" or "Miss Miss Razia".
+ */
+function strip_patient_title_prefix(string $fullName, ?string $title = null): string
+{
+    $name = trim((string)preg_replace('/\s+/', ' ', $fullName));
+    if ($name === '') {
+        return '';
+    }
+
+    $cleanTitle = trim((string)$title);
+    if ($cleanTitle !== '') {
+        $titleCore = rtrim($cleanTitle, '.');
+        if ($titleCore !== '') {
+            $pattern = '/^(?:' . preg_quote($titleCore, '/') . '\.?\s+)+/i';
+            $stripped = (string)preg_replace($pattern, '', $name);
+            if ($stripped !== '') {
+                $name = trim($stripped);
+            }
+        }
+        // Also strip any repeated standard honorific when a title is explicitly set (e.g. title="Ms." + name="Miss Razia")
+        $strippedPreset = (string)preg_replace('/^(?:(?:Mr|Mrs|Ms|Miss|Dr|Baby|Master|Mst|Prof)\.?\s+)+/i', '', $name);
+        if ($strippedPreset !== '') {
+            $name = trim($strippedPreset);
+        }
+        return $name;
+    }
+
+    // Even without a separate title, collapse consecutive repeated titles (e.g. "Mr Mr Kumail" -> "Mr Kumail", "Miss Miss Razia" -> "Miss Razia")
+    $name = (string)preg_replace('/^(Mr|Mrs|Ms|Miss|Dr|Baby|Master|Mst|Prof)(\.?)(?:\s+\1\.?)+(?=\s+\S)/i', '$1$2', $name);
+    // Also collapse equivalent duplicate female titles (e.g. "Ms. Miss Razia" -> "Ms. Razia")
+    $name = (string)preg_replace('/^(Mrs|Ms|Miss)(\.?)(?:\s+(?:Mrs|Ms|Miss)\.?)+(?=\s+\S)/i', '$1$2', $name);
+    return trim($name);
+}
+
+/**
+ * Format a patient's display name from title + full_name without ever duplicating the title.
+ */
+function format_patient_name(?string $title, ?string $fullName): string
+{
+    $t = trim((string)$title);
+    $n = trim((string)preg_replace('/\s+/', ' ', (string)$fullName));
+    if ($n === '') {
+        return $t;
+    }
+    if ($t !== '') {
+        $n = strip_patient_title_prefix($n, $t);
+        return trim($t . ' ' . $n);
+    }
+    return strip_patient_title_prefix($n, null);
+}
+
 function brand_logo(string $class = 'brand-logo', string $alt = 'Lab Dash Pro'): string
 {
     return '<img src="/assets/logo.png" alt="' . e($alt) . '" class="' . e($class) . '" width="128" height="128" decoding="async">';
@@ -260,8 +313,8 @@ function get_department_meta(string $testName, ?string $category = null): array
     }
 
     // 2. X-Ray / Radiography
-    if (strcasecmp($cat, 'X-Ray') === 0
-        || preg_match('/(x-ray|xray|radiograph|chest\s*pa|chest\s*ap|spine\s*x|bone\s*x|joint\s*x)/i', $testUpper)
+    if (preg_match('/^x[\s-]*ray$/i', $cat)
+        || preg_match('/(\bx[\s-]*ray\b|xray|radiograph|chest\s*pa|chest\s*ap|spine\s*x|bone\s*x|joint\s*x)/i', $testUpper)
     ) {
         return [
             'id' => 'xray',
@@ -345,6 +398,21 @@ function get_department_meta(string $testName, ?string $category = null): array
         ];
     }
 
+    // 5b. Generic Radiology / Imaging category fallback
+    if ($cat !== '' && preg_match('/(radiolog|imaging)/i', $cat)) {
+        return [
+            'id' => 'xray',
+            'name' => 'Radiology',
+            'short' => 'Rad',
+            'icon' => 'fa-solid fa-x-ray',
+            'icon_color' => 'text-blue-600',
+            'badge_class' => 'bg-blue-50 text-blue-800 border-blue-200',
+            'station_url' => '/portals/xray.php',
+            'report_url' => '/portals/reports.php',
+            'is_imaging' => true,
+        ];
+    }
+
     // 6. Default: Laboratory (Pathology, Hematology, Biochemistry, etc.)
     $labCat = $cat !== '' ? $cat : 'Pathology';
     return [
@@ -362,12 +430,99 @@ function get_department_meta(string $testName, ?string $category = null): array
 }
 
 /**
+ * Split a comma-separated tests string into individual test/package names without
+ * breaking test names that legitimately contain commas (e.g. "BT CT (Bleeding,Clotting Time)"
+ * or "Anti Chikungunya Virus (IgG,IgM)").
+ *
+ * @return list<string>
+ */
+function split_tests_string(string $testsString, ?string $orgId = null): array
+{
+    $testsString = trim($testsString);
+    if ($testsString === '') {
+        return [];
+    }
+    if (!str_contains($testsString, ',')) {
+        return [$testsString];
+    }
+
+    // Protect any known catalog test names that contain commas (even outside parentheses)
+    static $commaCatalogNames = null;
+    if ($commaCatalogNames === null) {
+        $commaCatalogNames = [];
+        try {
+            if (function_exists('db') && db()->isConnected()) {
+                $rows = db()->fetchAll("SELECT DISTINCT name FROM tests WHERE name LIKE '%,%'");
+                foreach ($rows as $r) {
+                    $nm = trim((string)($r['name'] ?? ''));
+                    if ($nm !== '') {
+                        $commaCatalogNames[] = $nm;
+                    }
+                }
+                usort($commaCatalogNames, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+            }
+        } catch (\Throwable) {
+            $commaCatalogNames = [];
+        }
+    }
+
+    $working = $testsString;
+    $placeholders = [];
+    foreach ($commaCatalogNames as $idx => $catName) {
+        if (stripos($working, $catName) !== false) {
+            $token = "\x01CATCOMMA{$idx}\x02";
+            $placeholders[$token] = $catName;
+            $working = preg_replace('/' . preg_quote($catName, '/') . '/i', $token, $working) ?? $working;
+        }
+    }
+
+    // Split only on commas outside parentheses (...)
+    $parts = [];
+    $buf = '';
+    $depth = 0;
+    $len = strlen($working);
+    for ($i = 0; $i < $len; $i++) {
+        $ch = $working[$i];
+        if ($ch === '(') {
+            $depth++;
+            $buf .= $ch;
+        } elseif ($ch === ')') {
+            if ($depth > 0) {
+                $depth--;
+            }
+            $buf .= $ch;
+        } elseif ($ch === ',' && $depth === 0) {
+            $piece = trim($buf);
+            if ($piece !== '') {
+                $parts[] = $piece;
+            }
+            $buf = '';
+        } else {
+            $buf .= $ch;
+        }
+    }
+    $tail = trim($buf);
+    if ($tail !== '') {
+        $parts[] = $tail;
+    }
+
+    if ($placeholders !== []) {
+        foreach ($parts as &$p) {
+            $p = trim(strtr($p, $placeholders));
+        }
+        unset($p);
+    }
+
+    return array_values(array_filter($parts, static fn (string $s): bool => $s !== ''));
+}
+
+/**
  * Classify a comma-separated tests string into department groupings.
  * @return array<string, array{meta: array, tests: list<string>}>
  */
 function classify_order_departments(string $testsString): array
 {
-    $parts = array_filter(array_map('trim', explode(',', $testsString)));
+    $parts = split_tests_string($testsString);
     $grouped = [];
     foreach ($parts as $p) {
         $meta = get_department_meta($p);
@@ -806,7 +961,7 @@ function allocate_order_breakdown(array $entry, string $orgId = 'ORG-001'): arra
 
     // Fallback if receipt_line_items returned empty
     if (empty($items) && $testsStr !== '') {
-        $rawNames = array_filter(array_map('trim', explode(',', $testsStr)));
+        $rawNames = split_tests_string($testsStr, $orgId);
         foreach ($rawNames as $rName) {
             $meta = get_department_meta($rName);
             $items[] = [
@@ -973,7 +1128,7 @@ function render_narrative_markdown(string $rawText): string
         if ($trimmed === '') {
             if ($inUl) { $html[] = '</ul>'; $inUl = false; }
             if ($inOl) { $html[] = '</ol>'; $inOl = false; }
-            $html[] = '<div class="narrative-spacer" style="height: 2px; min-height: 2px;"></div>';
+            $html[] = '<div class="narrative-spacer" style="height: 0.75em; min-height: 0.75em;"></div>';
             continue;
         }
 
@@ -981,6 +1136,10 @@ function render_narrative_markdown(string $rawText): string
         $lineSafe = htmlspecialchars($trimmed, ENT_QUOTES, 'UTF-8');
 
         // Restore whitelisted formatting tags
+        $lineSafe = preg_replace('/&lt;center&gt;(.*?)&lt;\/center&gt;/iu', '<div style="text-align: center;">$1</div>', $lineSafe);
+        $lineSafe = preg_replace('/&lt;right&gt;(.*?)&lt;\/right&gt;/iu', '<div style="text-align: right;">$1</div>', $lineSafe);
+        $lineSafe = preg_replace('/&lt;left&gt;(.*?)&lt;\/left&gt;/iu', '<div style="text-align: left;">$1</div>', $lineSafe);
+        $lineSafe = preg_replace('/&lt;justify&gt;(.*?)&lt;\/justify&gt;/iu', '<div style="text-align: justify;">$1</div>', $lineSafe);
         $lineSafe = preg_replace('/&lt;u&gt;(.*?)&lt;\/u&gt;/iu', '<u style="text-decoration: underline; text-underline-offset: 2.5px;">$1</u>', $lineSafe);
         $lineSafe = preg_replace('/&lt;(b|strong)&gt;(.*?)&lt;\/\1&gt;/iu', '<strong style="font-weight: 700; color: #0f172a;">$2</strong>', $lineSafe);
         $lineSafe = preg_replace('/&lt;(i|em)&gt;(.*?)&lt;\/\1&gt;/iu', '<em>$2</em>', $lineSafe);
@@ -1087,9 +1246,9 @@ function parse_lab_no_parts(string $labNo): array
     if (preg_match('/(20\d{2})/', $labNo, $ym) && preg_match('/(\d+)$/', $labNo, $nm)) {
         return [(int)$ym[1], (int)$nm[1]];
     }
-    // Fallback: only trailing digits
+    // Fallback: only trailing digits e.g. L-10001, 10001
     if (preg_match('/(\d+)$/', $labNo, $nm)) {
-        return [0, (int)$nm[1]];
+        return [(int)date('Y'), (int)$nm[1]];
     }
     return [0, 0];
 }

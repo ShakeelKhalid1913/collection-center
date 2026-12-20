@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS users (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS patients (
-    id              VARCHAR(64) PRIMARY KEY,
+    id              INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     organization_id VARCHAR(64) NOT NULL,
     patient_no      VARCHAR(32) NOT NULL,
     title           VARCHAR(16),
@@ -69,7 +69,23 @@ CREATE TABLE IF NOT EXISTS patients (
     created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_patients_phone (phone),
     INDEX idx_patients_cnic (cnic),
-    INDEX idx_patients_no (patient_no)
+    INDEX idx_patients_no (patient_no),
+    UNIQUE KEY uq_org_patient_no (organization_id, patient_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS doctors (
+    id                 INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    organization_id    VARCHAR(64) NOT NULL,
+    name               VARCHAR(255) NOT NULL,
+    specialty          VARCHAR(128) NULL,
+    phone              VARCHAR(64) NULL,
+    opd_fee            DECIMAL(12,2) NOT NULL DEFAULT 0,
+    commission_percent DECIMAL(5,2) NOT NULL DEFAULT 0,
+    is_active          TINYINT(1) NOT NULL DEFAULT 1,
+    created_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_doctors_org (organization_id),
+    UNIQUE KEY uq_org_doctor_name (organization_id, name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS tests (
@@ -89,6 +105,7 @@ CREATE TABLE IF NOT EXISTS tests (
     result_type     VARCHAR(32),
     result_options  TEXT NULL,
     report_template VARCHAR(64),
+    show_graph      TINYINT(1) NOT NULL DEFAULT 0,
     created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_tests_code (code),
     INDEX idx_tests_category (category)
@@ -256,7 +273,9 @@ CREATE TABLE IF NOT EXISTS lab_settings (
     footer_image_ver INT NOT NULL DEFAULT 0,
     footer_layout_json TEXT NULL,
     report_font      VARCHAR(64) NOT NULL DEFAULT 'times_bold_italic',
-    bill_font        VARCHAR(64) NOT NULL DEFAULT 'times_bold_italic'
+    bill_font        VARCHAR(64) NOT NULL DEFAULT 'times_bold_italic',
+    graph_font       VARCHAR(64) NOT NULL DEFAULT 'arial',
+    graph_font_size  VARCHAR(32) NOT NULL DEFAULT 'normal'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS collection_centers (

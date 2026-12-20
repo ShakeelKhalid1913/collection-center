@@ -7,6 +7,12 @@ namespace App\Database;
 use PDO;
 use PDOException;
 
+@ini_set('display_errors', '1');
+@ini_set('display_startup_errors', '1');
+error_reporting(E_ALL);
+@set_time_limit(300);
+@ini_set('memory_limit', '512M');
+
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/import_tests_csv.php';
 
@@ -39,9 +45,25 @@ function runSetup(): array
         // Step 3: Run Schema if tables do not exist
         $logs[] = "Checking and executing database schema (schema.sql)...";
         $schemaSql = file_get_contents(__DIR__ . '/schema.sql');
-        $pdo->exec($schemaSql);
+        if ($schemaSql) {
+            try {
+                $pdo->exec($schemaSql);
+            } catch (\Throwable $schemaEx) {
+                // Multi-statement fallback for PDO engines where multi-query is restricted
+                $statements = array_filter(array_map('trim', explode(';', $schemaSql)));
+                foreach ($statements as $stmt) {
+                    if ($stmt !== '') {
+                        try {
+                            $pdo->exec($stmt);
+                        } catch (\Throwable) {}
+                    }
+                }
+            }
+        }
         // Step 4: Run column migrations for older DB schemas
         foreach ([
+            "ALTER TABLE lab_settings ADD COLUMN next_lab_seq INT NOT NULL DEFAULT 10001",
+            "ALTER TABLE lab_settings ADD COLUMN lab_no_prefix VARCHAR(32) NOT NULL DEFAULT 'L-'",
             "ALTER TABLE imaging_scans ADD COLUMN patient_id VARCHAR(64) NULL",
             "ALTER TABLE imaging_scans ADD COLUMN radiologist VARCHAR(255) NULL",
             "ALTER TABLE imaging_scans ADD COLUMN clinical_notes TEXT NULL",
@@ -149,23 +171,39 @@ function runSetup(): array
             $stmtPatient->execute($pRow);
         }
 
-        // Seed Tests from project-root tests.csv (replaces hardcoded catalog)
-        $csvPath = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'tests.csv';
-        $import = import_tests_from_csv($pdo, $csvPath, 'ORG-001');
-        foreach ($import['logs'] as $msg) {
-            $logs[] = $msg;
+        // Seed Tests from tests.csv (replaces hardcoded catalog)
+        $csvCandidates = [
+            dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'tests.csv',
+            dirname(__DIR__) . DIRECTORY_SEPARATOR . 'tests.csv',
+            __DIR__ . DIRECTORY_SEPARATOR . 'tests.csv',
+            ($_SERVER['DOCUMENT_ROOT'] ?? '') . DIRECTORY_SEPARATOR . 'tests.csv',
+        ];
+        $csvPath = '';
+        foreach ($csvCandidates as $c) {
+            if ($c !== '' && is_file($c)) {
+                $csvPath = $c;
+                break;
+            }
         }
-        $attached = seed_panel_parameters_for_imported_catalog($pdo, 'ORG-001');
-        if ($attached !== []) {
-            foreach ($attached as $panel => $info) {
-                $logs[] = "{$panel} multi-parameters attached to {$info}.";
+        if ($csvPath !== '') {
+            $import = import_tests_from_csv($pdo, $csvPath, 'ORG-001');
+            foreach ($import['logs'] as $msg) {
+                $logs[] = $msg;
+            }
+            $attached = seed_panel_parameters_for_imported_catalog($pdo, 'ORG-001');
+            if ($attached !== []) {
+                foreach ($attached as $panel => $info) {
+                    $logs[] = "{$panel} multi-parameters attached to {$info}.";
+                }
+            } else {
+                $logs[] = 'No panel tests found for parameter seeding.';
             }
         } else {
-            $logs[] = 'No panel tests found for parameter seeding.';
+            $logs[] = 'Notice: tests.csv not found, preserving existing tests.';
         }
 
         // Ensure standard screening/serology test options (HIV, HBsAg, HCV, VDRL, H. Pylori, Malaria / MP)
-        $pdo->exec("UPDATE tests SET category = 'Serology', result_type = 'options', result_options = 'Negative, Positive', normal_range = 'Negative', reference_value = 'Negative', normal_value = 'Negative' WHERE code IN ('ANTI-HIV-SCREENING', '030211', '00291', '00290', 'ANTI-HCV-SCREENING', 'HBSAG-SCREENING', 'VDRL-SCREENING', 'H-PYLORI-SCREENING', 'MP-MALARIA-PARASITE') OR name LIKE '%HIV%' OR name LIKE '%HCV%' OR name LIKE '%HBSAG%' OR name LIKE '%VDRL%' OR name LIKE '%PYLORI%' OR name LIKE '%Malaria%' OR name LIKE '%MP (%'");
+        $pdo->exec("UPDATE tests SET category = 'Serology', result_type = 'options', result_options = 'Negative, Positive' WHERE code IN ('ANTI-HIV-SCREENING', 'ANTI-HCV-SCREENING', 'HBSAG-SCREENING', 'VDRL-SCREENING', 'H-PYLORI-SCREENING', 'MP-MALARIA-PARASITE')");
 
         // Seed Packages
         $stmtPkg = $pdo->prepare("INSERT IGNORE INTO packages (id, organization_id, code, name, tests_included, price, regular_price) VALUES (?, 'ORG-001', ?, ?, ?, ?, ?)");
@@ -504,12 +542,231 @@ function runSetup(): array
         $logs[] = "Clinical report templates seeded for radiology, cardiology, and pathology.";
         $logs[] = "Sample expense records initialized.";
 
+        // Step 6: Verify per-organization numbering indexes
+        migrateSequentialNumbers($pdo, $logs);
+
         $logs[] = "All tables & seed data inserted successfully!";
         return ['success' => true, 'logs' => $logs];
 
-    } catch (PDOException $e) {
-        $logs[] = "SETUP ERROR: " . $e->getMessage();
+    } catch (\Throwable $e) {
+        $logs[] = "SETUP ERROR: " . $e->getMessage() . " in " . basename($e->getFile()) . ":" . $e->getLine();
         return ['success' => false, 'logs' => $logs];
+    }
+}
+
+function migrateSequentialNumbers(PDO $pdo, array &$logs): void
+{
+    try {
+        $logs[] = "Verifying per-organization numbering indexes...";
+
+    // 1. Update unique constraints to be scoped per organization
+    try {
+        $indexes = $pdo->query("SHOW INDEX FROM lab_entries WHERE Key_name = 'lab_no' AND Non_unique = 0")->fetchAll();
+        if (!empty($indexes)) {
+            $pdo->exec("ALTER TABLE lab_entries DROP INDEX lab_no");
+            $logs[] = "Dropped legacy global unique index on `lab_entries.lab_no`.";
+        }
+    } catch (\Throwable $e) {}
+
+    try {
+        $uqLab = $pdo->query("SHOW INDEX FROM lab_entries WHERE Key_name = 'uq_org_lab_no'")->fetchAll();
+        if (empty($uqLab)) {
+            $pdo->exec("ALTER TABLE lab_entries ADD UNIQUE KEY uq_org_lab_no (organization_id, lab_no)");
+            $logs[] = "Created composite unique index `uq_org_lab_no` (organization_id, lab_no).";
+        }
+    } catch (\Throwable $e) {}
+
+    try {
+        $indexes = $pdo->query("SHOW INDEX FROM imaging_scans WHERE Key_name = 'scan_no' AND Non_unique = 0")->fetchAll();
+        if (!empty($indexes)) {
+            $pdo->exec("ALTER TABLE imaging_scans DROP INDEX scan_no");
+            $logs[] = "Dropped legacy global unique index on `imaging_scans.scan_no`.";
+        }
+    } catch (\Throwable $e) {}
+
+    try {
+        $uqScan = $pdo->query("SHOW INDEX FROM imaging_scans WHERE Key_name = 'uq_org_scan_no'")->fetchAll();
+        if (empty($uqScan)) {
+            $pdo->exec("ALTER TABLE imaging_scans ADD UNIQUE KEY uq_org_scan_no (organization_id, scan_no)");
+            $logs[] = "Created composite unique index `uq_org_scan_no` (organization_id, scan_no).";
+        }
+    } catch (\Throwable $e) {}
+
+    try {
+        $uqPat = $pdo->query("SHOW INDEX FROM patients WHERE Key_name = 'uq_org_patient_no'")->fetchAll();
+        if (empty($uqPat)) {
+            $pdo->exec("ALTER TABLE patients ADD UNIQUE KEY uq_org_patient_no (organization_id, patient_no)");
+            $logs[] = "Created composite unique index `uq_org_patient_no` (organization_id, patient_no).";
+        }
+    } catch (\Throwable $e) {}
+
+    // Reset patients primary key (id) to sequential 1, 2, 3, 4... if any non-numeric IDs exist or not yet INT AUTO_INCREMENT
+    try {
+        $nonNumRow = $pdo->query("SELECT COUNT(*) FROM patients WHERE id NOT REGEXP '^[0-9]+$'");
+        $hasNonNumericIds = $nonNumRow ? ((int)$nonNumRow->fetchColumn() > 0) : false;
+
+        $colInfo = $pdo->query("SHOW COLUMNS FROM patients LIKE 'id'")->fetch(PDO::FETCH_ASSOC);
+        $isAutoInt = $colInfo && stripos((string)($colInfo['Type'] ?? ''), 'int') !== false
+            && stripos((string)($colInfo['Extra'] ?? ''), 'auto_increment') !== false;
+
+        if ($hasNonNumericIds || !$isAutoInt) {
+            $allPatients = $pdo->query("SELECT id, organization_id FROM patients ORDER BY created_at ASC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
+
+            if ($hasNonNumericIds && !empty($allPatients)) {
+                // Prefix all IDs first so sequential renumbering never collides with existing numeric IDs
+                $pdo->exec("UPDATE patients SET id = CONCAT('__TMP_', id)");
+
+                $updPatId = $pdo->prepare("UPDATE patients SET id = :new_id WHERE id = :tmp_id AND organization_id = :org");
+                $updLabPat = $pdo->prepare("UPDATE lab_entries SET patient_id = :new_id WHERE patient_id = :old_id AND organization_id = :org");
+                $updImgPat = $pdo->prepare("UPDATE imaging_scans SET patient_id = :new_id WHERE patient_id = :old_id AND organization_id = :org");
+                $updDuePat = $pdo->prepare("UPDATE due_payments SET patient_id = :new_id WHERE patient_id = :old_id AND organization_id = :org");
+
+                $seqId = 1;
+                foreach ($allPatients as $pRow) {
+                    $oldId = (string)$pRow['id'];
+                    $org = (string)$pRow['organization_id'];
+                    $newIdStr = (string)$seqId;
+
+                    $updPatId->execute(['new_id' => $newIdStr, 'tmp_id' => '__TMP_' . $oldId, 'org' => $org]);
+                    $updLabPat->execute(['new_id' => $newIdStr, 'old_id' => $oldId, 'org' => $org]);
+                    $updImgPat->execute(['new_id' => $newIdStr, 'old_id' => $oldId, 'org' => $org]);
+                    try {
+                        $updDuePat->execute(['new_id' => $newIdStr, 'old_id' => $oldId, 'org' => $org]);
+                    } catch (\Throwable $ignored) {}
+                    $seqId++;
+                }
+                $logs[] = "Reset primary key `patients.id` to sequential 1.." . ($seqId - 1) . " across " . count($allPatients) . " patients.";
+            }
+
+            if (!$isAutoInt) {
+                $pdo->exec("ALTER TABLE patients MODIFY COLUMN id INT NOT NULL AUTO_INCREMENT");
+                $maxIdRow = $pdo->query("SELECT COALESCE(MAX(id), 0) + 1 FROM patients");
+                $nextAuto = $maxIdRow ? max(1, (int)$maxIdRow->fetchColumn()) : 1;
+                $pdo->exec("ALTER TABLE patients AUTO_INCREMENT = {$nextAuto}");
+                $logs[] = "Converted `patients.id` to INT AUTO_INCREMENT (next: {$nextAuto}).";
+            }
+        }
+    } catch (\Throwable $e) {
+        $logs[] = "Patient ID reset notice: " . $e->getMessage();
+    }
+
+    // Ensure doctors table exists and backfill existing doctors per organization
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS doctors (
+            id                 INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            organization_id    VARCHAR(64) NOT NULL,
+            name               VARCHAR(255) NOT NULL,
+            specialty          VARCHAR(128) NULL,
+            phone              VARCHAR(64) NULL,
+            opd_fee            DECIMAL(12,2) NOT NULL DEFAULT 0,
+            commission_percent DECIMAL(5,2) NOT NULL DEFAULT 0,
+            is_active          TINYINT(1) NOT NULL DEFAULT 1,
+            created_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            INDEX idx_doctors_org (organization_id),
+            UNIQUE KEY uq_org_doctor_name (organization_id, name)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
+        $pdo->exec("INSERT IGNORE INTO doctors (organization_id, name, commission_percent, is_active)
+                    SELECT organization_id, TRIM(doctor_name), COALESCE(commission_percent, 0), COALESCE(is_active, 1)
+                    FROM doctor_shares
+                    WHERE doctor_name IS NOT NULL AND TRIM(doctor_name) != ''");
+
+        $pdo->exec("INSERT IGNORE INTO doctors (organization_id, name, is_active)
+                    SELECT DISTINCT organization_id, TRIM(doctor), 1
+                    FROM lab_entries
+                    WHERE doctor IS NOT NULL AND TRIM(doctor) != ''
+                      AND LOWER(TRIM(doctor)) NOT LIKE 'walk%'
+                      AND LOWER(TRIM(doctor)) != 'self'");
+
+        $pdo->exec("INSERT IGNORE INTO doctors (organization_id, name, is_active)
+                    SELECT DISTINCT organization_id, TRIM(referring_doctor), 1
+                    FROM patients
+                    WHERE referring_doctor IS NOT NULL AND TRIM(referring_doctor) != ''
+                      AND LOWER(TRIM(referring_doctor)) NOT LIKE 'walk%'
+                      AND LOWER(TRIM(referring_doctor)) != 'self'");
+
+        $pdo->exec("INSERT IGNORE INTO doctors (organization_id, name, specialty, is_active)
+                    SELECT organization_id, TRIM(name), NULLIF(TRIM(designation), ''), COALESCE(is_active, 1)
+                    FROM report_signatories
+                    WHERE name IS NOT NULL AND TRIM(name) != ''
+                      AND LOWER(TRIM(name)) NOT LIKE 'walk%'");
+
+        $pdo->exec("INSERT IGNORE INTO doctors (organization_id, name, specialty, is_active)
+                    SELECT organization_id, TRIM(full_name), NULLIF(TRIM(designation), ''), COALESCE(is_active, 1)
+                    FROM employees
+                    WHERE full_name IS NOT NULL AND TRIM(full_name) != ''
+                      AND (full_name LIKE 'Dr%' OR designation LIKE '%Doctor%' OR designation LIKE '%Consultant%' OR designation LIKE '%Pathologist%' OR designation LIKE '%Radiologist%')");
+
+        try {
+            $pdo->exec("INSERT IGNORE INTO doctors (organization_id, name, is_active)
+                        SELECT DISTINCT organization_id, TRIM(doctor_name), 1
+                        FROM opd_slips
+                        WHERE doctor_name IS NOT NULL AND TRIM(doctor_name) != ''
+                          AND LOWER(TRIM(doctor_name)) NOT LIKE 'walk%'");
+        } catch (\Throwable $ignored) {}
+
+        try {
+            $rhtCol = $pdo->query("SHOW COLUMNS FROM lab_settings LIKE 'report_heading_title'")->fetchAll();
+            if (!empty($rhtCol)) {
+                $pdo->exec("ALTER TABLE lab_settings DROP COLUMN report_heading_title");
+                $logs[] = "Removed obsolete `report_heading_title` column from `lab_settings`.";
+            }
+        } catch (\Throwable $ignored) {}
+
+        // Fix any lab_entries rows that were double-discounted (amount == catalog_gross - 2*discount)
+        try {
+            $discEntries = $pdo->query("SELECT id, organization_id, tests, amount, discount FROM lab_entries WHERE discount > 0 AND tests IS NOT NULL AND tests != ''")->fetchAll(PDO::FETCH_ASSOC);
+            $priceCache = [];
+            $updAmt = $pdo->prepare("UPDATE lab_entries SET amount = :amt WHERE id = :id");
+            $fixedDiscCount = 0;
+            foreach ($discEntries as $de) {
+                $eOrg = (string)$de['organization_id'];
+                if (!isset($priceCache[$eOrg])) {
+                    $priceCache[$eOrg] = [];
+                    $tRows = $pdo->prepare("SELECT name, code, price FROM tests WHERE organization_id = :org");
+                    $tRows->execute(['org' => $eOrg]);
+                    foreach ($tRows->fetchAll(PDO::FETCH_ASSOC) as $tr) {
+                        $pr = (float)$tr['price'];
+                        if (!empty($tr['name'])) $priceCache[$eOrg][strtolower(trim((string)$tr['name']))] = $pr;
+                        if (!empty($tr['code'])) $priceCache[$eOrg][strtolower(trim((string)$tr['code']))] = $pr;
+                    }
+                }
+                $parts = array_filter(array_map('trim', explode(',', (string)$de['tests'])));
+                $catGross = 0.0;
+                $allMatched = !empty($parts);
+                foreach ($parts as $pt) {
+                    $k = strtolower($pt);
+                    if (isset($priceCache[$eOrg][$k])) {
+                        $catGross += $priceCache[$eOrg][$k];
+                    } else {
+                        $allMatched = false;
+                        break;
+                    }
+                }
+                $disc = (float)$de['discount'];
+                $storedAmt = (float)$de['amount'];
+                if ($allMatched && $catGross > 0 && abs($storedAmt - max(0.0, $catGross - (2 * $disc))) < 0.01) {
+                    $correctNet = max(0.0, $catGross - $disc);
+                    $updAmt->execute(['amt' => $correctNet, 'id' => $de['id']]);
+                    $fixedDiscCount++;
+                }
+            }
+            if ($fixedDiscCount > 0) {
+                $logs[] = "Fixed double-discounted `lab_entries.amount` on {$fixedDiscCount} existing entries.";
+            }
+        } catch (\Throwable $ignored) {}
+
+        $logs[] = "Verified `doctors` table and backfilled existing organization doctors.";
+    } catch (\Throwable $e) {
+        $logs[] = "Doctors backfill notice: " . $e->getMessage();
+    }
+
+    // Lab numbers, MR numbers and scan numbers are permanent once issued: results, scans, samples and dues
+    // are linked by these numbers, so setup must never renumber existing rows.
+    $logs[] = "Numbering indexes verified (existing numbers left unchanged).";
+    } catch (\Throwable $e) {
+        $logs[] = "MIGRATION WARNING: " . $e->getMessage() . " in " . basename($e->getFile()) . ":" . $e->getLine();
     }
 }
 
@@ -544,7 +801,14 @@ if ($isSetupEntry) {
         } catch (\Throwable) {}
     }
 
-    $res = runSetup();
+    try {
+        $res = runSetup();
+    } catch (\Throwable $fatal) {
+        $res = [
+            'success' => false,
+            'logs' => ['FATAL SETUP ERROR: ' . $fatal->getMessage() . ' in ' . $fatal->getFile() . ':' . $fatal->getLine()]
+        ];
+    }
     if (PHP_SAPI === 'cli') {
         foreach ($res['logs'] as $msg) {
             echo $msg . PHP_EOL;

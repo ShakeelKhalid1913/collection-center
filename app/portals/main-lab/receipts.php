@@ -14,21 +14,23 @@ $payMessage = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($labNo !== '')) {
     if (isset($_POST['toggle_bill_lock'])) {
-        $existing = lab_repo()->findByLabNo($labNo);
+        $existing = lab_repo()->findByLabNo($labNo, $orgId);
         if ($existing) {
+            $canonLabNo = (string)($existing['lab_no'] ?? $labNo);
+            $entryOrgId = (string)($existing['organization_id'] ?? $orgId);
             $lockAction = (string)$_POST['toggle_bill_lock'];
             if ($lockAction === 'lock') {
-                lab_repo()->lockBill($labNo, current_user()['name'] ?? 'Staff');
-                audit_log('LOCK_BILL', 'lab_entries', $labNo, "Bill locked by " . (current_user()['name'] ?? 'Staff'));
-                header('Location: /portals/receipts.php?lab_no=' . urlencode($labNo) . '&bill_locked=1');
+                lab_repo()->lockBill($canonLabNo, current_user()['name'] ?? 'Staff', $entryOrgId);
+                audit_log('LOCK_BILL', 'lab_entries', $canonLabNo, "Bill locked by " . (current_user()['name'] ?? 'Staff'));
+                header('Location: /portals/receipts.php?lab_no=' . urlencode($canonLabNo) . '&bill_locked=1');
                 exit;
             } elseif ($lockAction === 'unlock') {
                 if (!is_admin_user()) {
                     $payMessage = flash_error('Security Restriction: Only an Admin account can unlock a locked bill.');
                 } else {
-                    lab_repo()->unlockBill($labNo);
-                    audit_log('UNLOCK_BILL', 'lab_entries', $labNo, "Bill unlocked by Admin " . (current_user()['name'] ?? 'Admin'));
-                    header('Location: /portals/receipts.php?lab_no=' . urlencode($labNo) . '&bill_unlocked=1');
+                    lab_repo()->unlockBill($canonLabNo, $entryOrgId);
+                    audit_log('UNLOCK_BILL', 'lab_entries', $canonLabNo, "Bill unlocked by Admin " . (current_user()['name'] ?? 'Admin'));
+                    header('Location: /portals/receipts.php?lab_no=' . urlencode($canonLabNo) . '&bill_unlocked=1');
                     exit;
                 }
             }
@@ -37,25 +39,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($labNo !== '')) {
 
     if (isset($_POST['save_payment'])) {
         require_permission('process_billing');
-        $existing = lab_repo()->findByLabNo($labNo);
+        $existing = lab_repo()->findByLabNo($labNo, $orgId);
         if ($existing) {
+            $canonLabNo = (string)($existing['lab_no'] ?? $labNo);
+            $entryOrgId = (string)($existing['organization_id'] ?? $orgId);
             $isBillLocked = !empty($existing['is_bill_locked']);
-            if ($isBillLocked && !is_admin_user()) {
-                $payMessage = flash_error('Security Lock: This bill is locked. Only an Admin account can modify payments or unlock this bill.');
+            if ($isBillLocked) {
+                $payMessage = flash_error(is_admin_user()
+                    ? 'Bill Lock: Payment and bill fields are locked. Click "Unlock Bill (Admin)" first to modify payment or patient details.'
+                    : 'Security Lock: This bill is locked. Payment and patient name cannot be changed until an Admin unlocks this bill.');
             } else {
                 $amount = (float)($_POST['amount'] ?? $existing['amount'] ?? 0);
                 $discount = max(0, (float)($_POST['discount'] ?? 0));
                 $paid = max(0, (float)($_POST['paid'] ?? 0));
                 if ($amount <= 0) {
-                    $lines = receipt_line_items($existing, $orgId);
+                    $lines = receipt_line_items($existing, $entryOrgId);
                     $amount = max(0, (float)$lines['subtotal'] - $discount);
                 }
-                lab_repo()->updateEntry($labNo, [
+                lab_repo()->updateEntry($canonLabNo, [
                     'amount' => $amount,
                     'discount' => $discount,
                     'paid' => $paid,
-                ]);
-                $redirect = '/portals/receipts.php?lab_no=' . urlencode($labNo);
+                ], $entryOrgId);
+                $redirect = '/portals/receipts.php?lab_no=' . urlencode($canonLabNo);
                 if ($q !== '') {
                     $redirect .= '&q=' . urlencode($q);
                 }
@@ -175,7 +181,7 @@ if ($q !== '' && $labNo === '' && $patientId === '') {
             continue;
         }
         $seenPatients[$pid] = true;
-        $name = trim(($p['title'] ?? '') . ' ' . ($p['full_name'] ?? $p['name'] ?? ''));
+        $name = format_patient_name((string)($p['title'] ?? ''), (string)($p['full_name'] ?? $p['name'] ?? ''));
         $hitRows .= '<tr class="border-b border-slate-100 hover:bg-slate-50/80 transition-colors">'
             . '<td class="px-4 py-3"><span class="font-mono font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md text-xs">' . e($pid) . '</span></td>'
             . '<td class="px-4 py-3 font-bold text-slate-800">' . e($name) . '</td>'
@@ -229,7 +235,7 @@ if ($q !== '' && $labNo === '' && $patientId === '') {
 
 if ($patientId !== '' && $labNo === '') {
     $selectedPatient = patient_repo()->findById($patientId);
-    $pname = e(trim(($selectedPatient['title'] ?? '') . ' ' . ($selectedPatient['full_name'] ?? $selectedPatient['name'] ?? $patientId)));
+    $pname = e(format_patient_name((string)($selectedPatient['title'] ?? ''), (string)($selectedPatient['full_name'] ?? $selectedPatient['name'] ?? $patientId)));
     $visitRows = '';
     foreach ($patientVisits as $ae) {
         $ln = (string)($ae['lab_no'] ?? '');
@@ -289,12 +295,12 @@ if ($currentLab !== '' && $entry) {
     $lockBannerHtml = '';
     if ($isBillLocked) {
         $adminActionHtml = $isAdmin
-            ? '<button type="submit" name="toggle_bill_lock" value="unlock" class="btn btn-secondary text-xs font-bold text-rose-800 bg-white border border-rose-300 hover:bg-rose-100 shadow-2xs py-2 px-3.5"><i class="fa-solid fa-lock-open mr-1.5 text-rose-600"></i> Unlock Bill (Admin)</button>'
+            ? '<form method="post" class="inline"><input type="hidden" name="lab_no" value="' . e($currentLab) . '"><button type="submit" name="toggle_bill_lock" value="unlock" class="btn btn-secondary text-xs font-bold text-rose-800 bg-white border border-rose-300 hover:bg-rose-100 shadow-2xs py-2 px-3.5"><i class="fa-solid fa-lock-open mr-1.5 text-rose-600"></i> Unlock Bill (Admin)</button></form>'
             : '<span class="inline-flex items-center gap-1.5 text-xs font-bold text-rose-800 bg-white px-3 py-2 rounded-xl border border-rose-200 shadow-2xs"><i class="fa-solid fa-shield-halved text-rose-600"></i> Locked (Admin Only)</span>';
 
         $lockSubtext = $isAdmin
-            ? 'Locked on ' . $billLockedAt . ' by <strong>' . $billLockedBy . '</strong>. You are logged in as Admin — you can edit values or unlock.'
-            : 'Locked on ' . $billLockedAt . ' by <strong>' . $billLockedBy . '</strong>. To prevent unauthorized tampering, employee edits are disabled. Only an Admin account can unlock.';
+            ? 'Locked on ' . $billLockedAt . ' by <strong>' . $billLockedBy . '</strong>. Payment, discount, and patient name are locked until you click <strong>Unlock Bill</strong>. Printing &amp; PDF remain open.'
+            : 'Locked on ' . $billLockedAt . ' by <strong>' . $billLockedBy . '</strong>. Payment, discount, and patient name cannot be changed while locked. Only an Admin account can unlock. Printing &amp; PDF remain open.';
 
         $lockBannerHtml = <<<HTML
         <div class="mb-4 p-3.5 bg-rose-50 border-2 border-rose-300 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-rose-900 shadow-xs">
@@ -304,7 +310,7 @@ if ($currentLab !== '' && $entry) {
                 </span>
                 <div>
                     <div class="text-sm font-extrabold text-rose-950 flex items-center gap-1.5">
-                        BILL LOCKED <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-rose-200 text-rose-900">Protected</span>
+                        BILL LOCKED <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-rose-200 text-rose-900">Payment &amp; Name Protected</span>
                     </div>
                     <div class="text-xs text-rose-800">{$lockSubtext}</div>
                 </div>
@@ -314,13 +320,13 @@ if ($currentLab !== '' && $entry) {
 HTML;
     }
 
-    $inputsDisabled = ($isBillLocked && !$isAdmin) ? 'disabled' : '';
-    $saveBtnHtml = ($isBillLocked && !$isAdmin)
-        ? '<button type="button" disabled class="btn btn-secondary px-6 py-2.5 font-bold text-sm opacity-60 cursor-not-allowed text-slate-400 bg-slate-100 border-slate-200"><i class="fa-solid fa-lock mr-1.5"></i> Bill Locked (Admin Only)</button>'
+    $inputsDisabled = $isBillLocked ? 'disabled' : '';
+    $saveBtnHtml = $isBillLocked
+        ? '<button type="button" disabled class="btn btn-secondary px-6 py-2.5 font-bold text-sm opacity-60 cursor-not-allowed text-slate-400 bg-slate-100 border-slate-200"><i class="fa-solid fa-lock mr-1.5"></i> Bill Locked</button>'
         : '<button type="submit" name="save_payment" value="1" class="btn btn-primary px-6 py-2.5 font-bold shadow-md text-sm"><i class="fa-solid fa-floppy-disk mr-1.5"></i> Save &amp; Update Bill</button>';
 
     $lockBtnHtml = (!$isBillLocked)
-        ? '<button type="submit" name="toggle_bill_lock" value="lock" onclick="return confirm(\'Lock this bill? Once locked, only an Admin ID can unlock or modify it.\');" class="btn btn-secondary text-xs py-2 px-3.5 font-bold text-amber-800 border border-amber-300 hover:bg-amber-100 shadow-2xs" title="Lock bill to prevent any tampering by employees"><i class="fa-solid fa-lock mr-1.5 text-amber-600"></i> Lock Bill</button>'
+        ? '<button type="submit" name="toggle_bill_lock" value="lock" onclick="return confirm(\'Lock this bill? Once locked, payment, discount, and patient name cannot be changed until unlocked by an Admin ID.\');" class="btn btn-secondary text-xs py-2 px-3.5 font-bold text-amber-800 border border-amber-300 hover:bg-amber-100 shadow-2xs" title="Lock bill to prevent payment or name changes"><i class="fa-solid fa-lock mr-1.5 text-amber-600"></i> Lock Bill</button>'
         : '';
 
     $content .= <<<HTML
@@ -519,11 +525,12 @@ HTML;
     </div>
 HTML;
 
+    $billPdfFilename = build_report_pdf_filename($patient, $entry, $currentLab);
     $content .= '<div class="no-print mb-3 flex flex-wrap gap-2 items-center">'
-        . report_actions($patient['phone'] ?? '', $reportUrl, 'bill-' . $currentLab)
+        . report_actions($patient['phone'] ?? '', $reportUrl, $billPdfFilename)
         . '<a class="btn btn-secondary text-sm" href="' . e($entryUrl) . '">Enter Results</a>'
         . '</div>';
-    $content .= '<div class="lab-bill-container">' . render_receipt_document($settings, $entry, $patient) . '</div>';
+    $content .= '<div class="lab-bill-container print-stack" data-print-stack>' . render_receipt_document($settings, $entry, $patient) . '</div>';
 } elseif ($q === '' && $patientId === '') {
     $content .= card('<p class="p-6 text-slate-600">Use <strong>Search</strong> or the <strong>visit dropdown</strong> above to open a patient bill.</p>');
 }

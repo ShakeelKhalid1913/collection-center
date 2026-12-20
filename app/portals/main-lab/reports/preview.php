@@ -40,6 +40,35 @@ $isBillLocked = !empty($entryData['is_bill_locked']);
 $isReportLocked = !empty($entryData['is_report_locked']);
 $isAdmin = is_admin_user();
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['ajax_save_graph_settings'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    try {
+        $cols = array_column(db()->fetchAll("SHOW COLUMNS FROM tests"), 'Field');
+        if (!in_array('show_graph', $cols, true)) {
+            db()->execute("ALTER TABLE tests ADD COLUMN show_graph TINYINT(1) NOT NULL DEFAULT 0");
+        }
+        $orgForGraph = (string)($entryData['organization_id'] ?? current_org_id());
+        $testsMap = $_POST['graph_tests'] ?? [];
+        if (is_array($testsMap)) {
+            foreach ($testsMap as $tName => $val) {
+                $tClean = trim((string)$tName);
+                if ($tClean === '') {
+                    continue;
+                }
+                $sg = ((int)$val === 1) ? 1 : 0;
+                db()->execute(
+                    "UPDATE tests SET show_graph = :sg WHERE name = :n1 OR code = :n2",
+                    ['sg' => $sg, 'n1' => $tClean, 'n2' => $tClean]
+                );
+            }
+        }
+        echo json_encode(['ok' => true]);
+    } catch (\Throwable $e) {
+        echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+    }
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['ajax_save_page_grouping'])) {
     $targetLabNo = trim((string)($_POST['lab_no'] ?? $labNo));
     if ($targetLabNo === '') {
@@ -59,7 +88,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['ajax_save_page_group
     }
 
     if ($pageMap !== []) {
-        result_repo()->assignPrintPages($targetLabNo, $pageMap);
+        $pageOrg = (string)((lab_repo()->findByLabNo($targetLabNo)['organization_id'] ?? current_org_id()));
+        result_repo()->assignPrintPages($targetLabNo, $pageMap, $pageOrg);
     }
 
     audit_log('UPDATE_PAGE_GROUPING', 'results', $targetLabNo, 'Updated print page grouping directly from preview');
@@ -70,16 +100,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['ajax_save_page_group
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $labNo !== '') {
+    $lockEntryOrgId = (string)($entryData['organization_id'] ?? current_organization_id());
     if (isset($_POST['action_report_lock'])) {
         $act = (string)$_POST['action_report_lock'];
         if ($act === 'lock') {
-            lab_repo()->lockReport($labNo, current_user()['name'] ?? 'Staff');
+            lab_repo()->lockReport($labNo, current_user()['name'] ?? 'Staff', $lockEntryOrgId);
             audit_log('LOCK_REPORT', 'lab_entries', $labNo, "Report locked from preview by " . (current_user()['name'] ?? 'Staff'));
             header('Location: /portals/reports/preview.php?lab_no=' . urlencode($labNo) . '&report_locked=1');
             exit;
         } elseif ($act === 'unlock') {
             if ($isAdmin) {
-                lab_repo()->unlockReport($labNo);
+                lab_repo()->unlockReport($labNo, $lockEntryOrgId);
                 audit_log('UNLOCK_REPORT', 'lab_entries', $labNo, "Report unlocked from preview by Admin");
                 header('Location: /portals/reports/preview.php?lab_no=' . urlencode($labNo) . '&report_unlocked=1');
                 exit;
@@ -89,13 +120,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $labNo !== '') {
     if (isset($_POST['action_bill_lock'])) {
         $act = (string)$_POST['action_bill_lock'];
         if ($act === 'lock') {
-            lab_repo()->lockBill($labNo, current_user()['name'] ?? 'Staff');
+            lab_repo()->lockBill($labNo, current_user()['name'] ?? 'Staff', $lockEntryOrgId);
             audit_log('LOCK_BILL', 'lab_entries', $labNo, "Bill locked from preview by " . (current_user()['name'] ?? 'Staff'));
             header('Location: /portals/reports/preview.php?lab_no=' . urlencode($labNo) . '&bill_locked=1');
             exit;
         } elseif ($act === 'unlock') {
             if ($isAdmin) {
-                lab_repo()->unlockBill($labNo);
+                lab_repo()->unlockBill($labNo, $lockEntryOrgId);
                 audit_log('UNLOCK_BILL', 'lab_entries', $labNo, "Bill unlocked from preview by Admin");
                 header('Location: /portals/reports/preview.php?lab_no=' . urlencode($labNo) . '&bill_unlocked=1');
                 exit;
@@ -142,8 +173,8 @@ if ($isBillLocked) {
 }
 
 $editResultsBtnHtml = '';
-if ($isReportLocked && !$isAdmin) {
-    $editResultsBtnHtml = '<span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 text-slate-400 border border-slate-700 text-xs font-bold cursor-not-allowed" title="Report is locked. Only Admin ID can edit results."><i class="fa-solid fa-lock text-rose-400"></i> Results Locked</span>';
+if ($isReportLocked) {
+    $editResultsBtnHtml = '<a href="/portals/results/entry.php?lab_no=' . $qLab . '" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-700/60 text-xs font-bold transition-all" title="Result fields are locked. Report preview, PDF, and print remain open."><i class="fa-solid fa-lock text-rose-400"></i> Results Locked</a>';
 } else {
     $editResultsBtnHtml = '<a href="/portals/results/entry.php?lab_no=' . $qLab . '" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 transition-all"><i class="fa-solid fa-keyboard text-xs text-teal-400"></i> Edit Results</a>';
 }
@@ -178,6 +209,9 @@ $content .= <<<HTML
         </a>
         <button type="button" onclick="openPageGroupingModal()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold transition-all shadow-xs cursor-pointer" title="Redo page grouping / split or combine tests">
             <i class="fa-solid fa-table-cells-large text-indigo-200"></i> Page Grouping
+        </button>
+        <button type="button" onclick="openGraphSettingsModal()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold transition-all shadow-xs cursor-pointer" title="Toggle range graph ON/OFF per test">
+            <i class="fa-solid fa-chart-simple"></i> Graph Setting
         </button>
         {$editResultsBtnHtml}
         {$reportLockBtnHtml}
@@ -272,8 +306,9 @@ HTML;
 HTML;
 }
 
+$pdfFilename = build_report_pdf_filename($ctx['patient'] ?? [], $ctx['entry'] ?? null, $labNo);
 $content .= '<div class="no-print mb-4">';
-$content .= report_actions($ctx['patient']['phone'] ?? '', $previewUrl, 'report-' . ($labNo !== '' ? $labNo : 'preview'), $format);
+$content .= report_actions($ctx['patient']['phone'] ?? '', $previewUrl, $pdfFilename, $format);
 $content .= '</div></div>';
 $content .= render_report_document(
     $ctx['settings'],
@@ -292,14 +327,14 @@ if (!empty($_GET['autoprint'])) {
 
 // Page Grouping Modal & Data for in-place grouping right on preview
 $entryTests = (string)($ctx['entry']['tests'] ?? '');
-$testNames = array_values(array_filter(array_map('trim', explode(',', $entryTests))));
-
-$resultRows = db()->fetchAll("SELECT test, print_page FROM results WHERE lab_no = :lab", ['lab' => $labNo]);
+$entryOrg = (string)($ctx['entry']['organization_id'] ?? current_organization_id());
+$testNames = split_tests_string($entryTests, $entryOrg);
+$resultRows = db()->fetchAll("SELECT test, print_page FROM results WHERE lab_no = :lab AND organization_id = :org", ['lab' => $labNo, 'org' => $entryOrg]);
 $pageAssignments = [];
 $maxPage = 4;
 foreach ($resultRows as $rr) {
     $tn = trim((string)($rr['test'] ?? ''));
-    $pg = max(1, (int)($rr['print_page'] ?? 1));
+    $pg = max(0, (int)($rr['print_page'] ?? 1));
     $pageAssignments[$tn] = $pg;
     $maxPage = max($maxPage, $pg);
 }
@@ -414,7 +449,9 @@ function renderPageGroupingGrid() {
         byPage[p] = [];
     }
     groupingData.forEach((t) => {
-        const p = parseInt(t.page) || 1;
+        const rawP = parseInt(t.page, 10);
+        const p = Number.isNaN(rawP) ? 1 : rawP;
+        if (p === 0) return;
         if (!byPage[p]) byPage[p] = [];
         byPage[p].push(t);
     });
@@ -451,6 +488,7 @@ function renderPageGroupingGrid() {
                             </select>
                             <button type="button" class="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-indigo-600 rounded cursor-pointer" onclick="shiftTestOrder('\${escapeJsModal(t.name)}', -1)" title="Move up"><i class="fa-solid fa-chevron-up text-[9px]"></i></button>
                             <button type="button" class="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-indigo-600 rounded cursor-pointer" onclick="shiftTestOrder('\${escapeJsModal(t.name)}', 1)" title="Move down"><i class="fa-solid fa-chevron-down text-[9px]"></i></button>
+                            <button type="button" class="w-5 h-5 flex items-center justify-center text-rose-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer" onclick="moveTestToPage('\${escapeJsModal(t.name)}', 0)" title="Remove from report preview &amp; print"><i class="fa-solid fa-xmark text-[10px]"></i></button>
                         </div>
                     </div>
                 `;
@@ -478,6 +516,19 @@ function renderPageGroupingGrid() {
         `;
     }
     html += '</div>';
+    const hiddenTests = groupingData.filter(t => t.page === 0);
+    if (hiddenTests.length > 0) {
+        html += `<div class="mt-4 p-3 rounded-2xl bg-rose-50/70 border border-rose-200">
+            <div class="text-xs font-extrabold text-rose-800 mb-2"><i class="fa-solid fa-eye-slash mr-1"></i> Removed from Report (\${hiddenTests.length}) — not deleted from database</div>
+            <div class="flex flex-wrap gap-2">`;
+        hiddenTests.forEach(t => {
+            html += `<div class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white border border-rose-200 text-xs font-bold text-slate-700">
+                <span>\${escapeHtmlModal(t.name)}</span>
+                <button type="button" onclick="moveTestToPage('\${escapeJsModal(t.name)}', 1)" class="text-[11px] font-bold text-teal-700 hover:underline cursor-pointer">Restore</button>
+            </div>`;
+        });
+        html += '</div></div>';
+    }
     container.innerHTML = html;
 
     const summaryEl = document.getElementById('modal-grouping-summary');
@@ -533,14 +584,17 @@ function removeEmptyPage(pageNo) {
 
 function pageGroupingAction(action) {
     if (action === 'one_per_page') {
-        groupingData.forEach((t, i) => {
-            t.page = i + 1;
+        let pIdx = 1;
+        groupingData.forEach((t) => {
+            if (parseInt(t.page, 10) === 0) return;
+            t.page = pIdx++;
         });
-        groupingMaxPage = Math.max(4, groupingData.length);
+        groupingMaxPage = Math.max(4, pIdx - 1);
     } else if (action === 'by_dept') {
         const depts = {};
         let currentP = 1;
         groupingData.forEach((t) => {
+            if (parseInt(t.page, 10) === 0) return;
             const d = t.department || 'General';
             if (!depts[d]) {
                 depts[d] = currentP++;
@@ -550,6 +604,7 @@ function pageGroupingAction(action) {
         groupingMaxPage = Math.max(4, currentP - 1);
     } else if (action === 'combine_all') {
         groupingData.forEach((t) => {
+            if (parseInt(t.page, 10) === 0) return;
             t.page = 1;
         });
         groupingMaxPage = Math.max(4, 1);
@@ -730,7 +785,82 @@ function escapeJsModal(str) {
 </script>
 HTML;
 
-$content .= $modalHtml . $modalScript;
+$graphTestsList = [];
+foreach (($ctx['lines'] ?? []) as $gl) {
+    if (!empty($gl['is_imaging'])) {
+        continue;
+    }
+    $gTitle = trim((string)($gl['test_title'] ?? $gl['test'] ?? ''));
+    if ($gTitle === '' || isset($graphTestsList[$gTitle])) {
+        continue;
+    }
+    $graphTestsList[$gTitle] = !isset($gl['show_graph']) || !empty($gl['show_graph']);
+}
+$graphRowsHtml = '';
+foreach ($graphTestsList as $gTitle => $gEnabled) {
+    $chk = $gEnabled ? ' checked' : '';
+    $graphRowsHtml .= '<label class="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer">'
+        . '<span class="text-xs font-bold text-slate-800">' . e($gTitle) . '</span>'
+        . '<input type="checkbox" class="graph-setting-check h-4 w-4 accent-teal-600 rounded" data-test="' . e($gTitle) . '"' . $chk . '>'
+        . '</label>';
+}
+if ($graphRowsHtml === '') {
+    $graphRowsHtml = '<p class="text-xs text-slate-500 py-2">No lab tests on this report.</p>';
+}
+
+$graphModalHtml = <<<HTML
+<div id="graph-settings-modal" class="no-print fixed inset-0 z-50 hidden bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-5 space-y-4">
+        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+                <h3 class="text-base font-extrabold text-slate-900">Graph Setting (Per Test)</h3>
+                <p class="text-[11px] text-slate-500">Toggle range-bar graphs ON or OFF for each test.</p>
+            </div>
+            <button type="button" onclick="closeGraphSettingsModal()" class="text-slate-400 hover:text-slate-700 text-xl leading-none">&times;</button>
+        </div>
+        <div class="space-y-2 max-h-72 overflow-y-auto pr-1">
+            {$graphRowsHtml}
+        </div>
+        <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <button type="button" onclick="closeGraphSettingsModal()" class="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+            <button type="button" id="save-graph-settings-btn" onclick="saveGraphSettingsFromModal()" class="px-4 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold">Save &amp; Apply</button>
+        </div>
+    </div>
+</div>
+<script>
+function openGraphSettingsModal() {
+    document.getElementById('graph-settings-modal')?.classList.remove('hidden');
+}
+function closeGraphSettingsModal() {
+    document.getElementById('graph-settings-modal')?.classList.add('hidden');
+}
+async function saveGraphSettingsFromModal() {
+    const btn = document.getElementById('save-graph-settings-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+    const fd = new FormData();
+    fd.append('ajax_save_graph_settings', '1');
+    document.querySelectorAll('.graph-setting-check').forEach(cb => {
+        const t = cb.getAttribute('data-test');
+        if (t) fd.append('graph_tests[' + t + ']', cb.checked ? '1' : '0');
+    });
+    try {
+        const res = await fetch(location.href, { method: 'POST', body: fd });
+        const data = await res.json();
+        if (data && data.ok) {
+            location.reload();
+        } else {
+            alert((data && data.error) ? data.error : 'Could not save graph settings.');
+            if (btn) { btn.disabled = false; btn.textContent = 'Save & Apply'; }
+        }
+    } catch (e) {
+        alert('Could not save graph settings.');
+        if (btn) { btn.disabled = false; btn.textContent = 'Save & Apply'; }
+    }
+}
+</script>
+HTML;
+
+$content .= $modalHtml . $modalScript . $graphModalHtml;
 
 $portal = current_portal();
 $activeKey = ($portal === 'imaging') ? 'report-history' : 'reports-generate';

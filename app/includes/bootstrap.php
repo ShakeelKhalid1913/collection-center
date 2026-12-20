@@ -21,6 +21,7 @@ require_once __DIR__ . '/../repositories/LabEntryRepository.php';
 require_once __DIR__ . '/../repositories/ResultRepository.php';
 require_once __DIR__ . '/../repositories/SettingRepository.php';
 require_once __DIR__ . '/../repositories/WasteRecordRepository.php';
+require_once __DIR__ . '/../repositories/DoctorRepository.php';
 require_once __DIR__ . '/../repositories/DoctorShareRepository.php';
 require_once __DIR__ . '/../repositories/ExpenseRepository.php';
 require_once __DIR__ . '/../repositories/StockRepository.php';
@@ -39,6 +40,7 @@ use App\Repositories\LabEntryRepository;
 use App\Repositories\ResultRepository;
 use App\Repositories\SettingRepository;
 use App\Repositories\WasteRecordRepository;
+use App\Repositories\DoctorRepository;
 use App\Repositories\DoctorShareRepository;
 use App\Repositories\ExpenseRepository;
 use App\Repositories\StockRepository;
@@ -248,6 +250,12 @@ function waste_repo(): WasteRecordRepository
 {
     static $repo = null;
     return $repo ??= new WasteRecordRepository();
+}
+
+function doctor_repo(): DoctorRepository
+{
+    static $repo = null;
+    return $repo ??= new DoctorRepository();
 }
 
 function doctor_share_repo(): DoctorShareRepository
@@ -570,6 +578,7 @@ function record_doctor_name(string $doctorName, ?string $orgId = null): void
     }
 
     try {
+        doctor_repo()->recordName($name, $orgId);
         $existing = db()->fetchOne(
             "SELECT id FROM doctor_shares WHERE organization_id = :org AND LOWER(doctor_name) = LOWER(:name)",
             ['org' => $orgId, 'name' => $name]
@@ -578,13 +587,6 @@ function record_doctor_name(string $doctorName, ?string $orgId = null): void
             db()->execute(
                 "UPDATE doctor_shares SET updated_at = NOW(), is_active = 1 WHERE id = :id",
                 ['id' => $existing['id']]
-            );
-        } else {
-            $id = 'DOC-' . strtoupper(substr(md5($orgId . $name), 0, 10));
-            db()->execute(
-                "INSERT INTO doctor_shares (id, organization_id, doctor_name, commission_percent, is_active, created_at, updated_at)
-                 VALUES (:id, :org, :name, 0.00, 1, NOW(), NOW())",
-                ['id' => $id, 'org' => $orgId, 'name' => $name]
             );
         }
     } catch (\Throwable) {}
@@ -613,21 +615,7 @@ function normalize_test_label(string $name, string $orgId = 'ORG-001'): string
         return '';
     }
 
-    $clean = preg_replace('/[-\/_]+/', ' ', strtolower($name));
-    $clean = preg_replace('/\s+/', ' ', trim((string)$clean));
-    if (preg_match('/\b(elisa|antibodies\s+elisa)\b/i', $clean) && preg_match('/\bhiv\b/i', $clean)) {
-        return 'Anti HIV Antibodies Elisa';
-    }
-    if (preg_match('/^(anti\s*)?hiv(\s*(screening|rapid|test|1\s*2|antibodies|strip|card))?$/i', $clean) || preg_match('/\bhiv\b/i', $clean)) {
-        return 'ANTI HIV SCREENING';
-    }
-    if (preg_match('/^(anti\s*)?hcv(\s*(screening|rapid|test|antibodies|strip|card))?$/i', $clean) || preg_match('/\bhcv\b/i', $clean)) {
-        return 'ANTI HCV SCREENING';
-    }
-    if (preg_match('/^(hbs\s*ag|hbsag)(\s*(screening|rapid|test|strip|card))?$/i', $clean) || preg_match('/\bhbsag\b/i', $clean)) {
-        return 'HBSAG SCREENING';
-    }
-
+    // 1. Check packages first (exact match)
     $pkg = null;
     try {
         $pkg = test_repo()->getPackages($orgId);
@@ -642,9 +630,25 @@ function normalize_test_label(string $name, string $orgId = 'ORG-001'): string
         }
     }
 
+    // 2. Check catalog tests (exact code / name / smart match) BEFORE falling back to screening aliases
     $test = test_repo()->findByCode($name, $orgId);
     if ($test && !empty($test['name'])) {
         return (string)$test['name'];
+    }
+
+    // 3. Fallback screening aliases only for bare shorthand names (never hijack ELISA / PCR / Quantitative tests)
+    $clean = preg_replace('/[-\/_]+/', ' ', strtolower($name));
+    $clean = preg_replace('/\s+/', ' ', trim((string)$clean));
+    if (!preg_match('/\b(elisa|pcr|viral|quant|quantitative|rna|dna|titer|titre|igm|igg|hbeag|hbe\s*ag)\b/i', $clean)) {
+        if (preg_match('/^(anti\s*)?hiv(\s*(screening|rapid|test|1\s*2|antibodies|strip|card))?$/i', $clean)) {
+            return 'ANTI HIV SCREENING';
+        }
+        if (preg_match('/^(anti\s*)?hcv(\s*(screening|rapid|test|antibodies|strip|card))?$/i', $clean)) {
+            return 'ANTI HCV SCREENING';
+        }
+        if (preg_match('/^(hbs\s*ag|hbsag)(\s*(screening|rapid|test|strip|card))?$/i', $clean)) {
+            return 'HBSAG SCREENING';
+        }
     }
 
     return $name;
@@ -656,7 +660,7 @@ function normalize_test_label(string $name, string $orgId = 'ORG-001'): string
 function normalize_tests_list(string|array $tests, string $orgId = 'ORG-001'): string
 {
     if (is_string($tests)) {
-        $parts = array_filter(array_map('trim', explode(',', $tests)));
+        $parts = split_tests_string($tests, $orgId);
     } else {
         $parts = array_values(array_filter(array_map(static fn ($t) => trim((string)$t), $tests)));
     }
@@ -703,8 +707,9 @@ function resolve_catalog_from_post(array $post): array
     $b2bClientId = trim((string)($post['b2b_client_id'] ?? ''));
     $b2bClientName = trim((string)($post['b2b_client_name'] ?? ''));
 
-    $amount = (float)($post['amount'] ?? 0);
-    if ($amount <= 0 && $selected !== []) {
+    $discount = (float)($post['discount'] ?? 0);
+    $amount = 0.0;
+    if ($selected !== []) {
         $priceMap = [];
         foreach (mock('mock_tests') as $t) {
             $p = $isB2b ? (float)($t['b2b_price'] ?? round(((float)$t['price']) * 0.75)) : (float)$t['price'];
@@ -719,16 +724,19 @@ function resolve_catalog_from_post(array $post): array
             $amount += $priceMap[$name] ?? 0;
         }
     }
+    if ($amount <= 0) {
+        $postedNet = (float)($post['amount'] ?? 0);
+        $amount = $postedNet > 0 ? ($postedNet + $discount) : 0.0;
+    }
 
-    $discount = (float)($post['discount'] ?? 0);
     $net = max(0, $amount - $discount);
 
     if ($selected === []) {
-        $fallback = normalize_tests_list('CBC, FBS', $orgId);
         return [
-            'tests' => $fallback,
-            'amount' => $net > 0 ? $net : 1650.0,
-            'gross' => $amount > 0 ? $amount : 1650.0,
+            'tests' => '',
+            'selected' => [],
+            'amount' => 0.0,
+            'gross' => 0.0,
             'discount' => $discount,
             'paid' => (float)($post['paid'] ?? 0),
             'is_b2b' => $isB2b ? 1 : 0,
@@ -739,6 +747,7 @@ function resolve_catalog_from_post(array $post): array
 
     return [
         'tests' => implode(', ', $selected),
+        'selected' => $selected,
         'amount' => $net > 0 ? $net : ($amount > 0 ? $amount : 0),
         'gross' => $amount,
         'discount' => $discount,
@@ -944,6 +953,19 @@ function current_org_id(): string
 function current_organization_id(): string
 {
     return current_org_id();
+}
+
+/**
+ * Organization to scope a lab_no / scan_no write to. Lab and scan numbers restart per organization,
+ * so writes must never run unscoped while a user session exists.
+ */
+function write_scope_org(?string $orgId = null): ?string
+{
+    if ($orgId !== null && $orgId !== '') {
+        return $orgId;
+    }
+    $sessionOrg = (string)(current_user()['organization_id'] ?? '');
+    return $sessionOrg !== '' ? $sessionOrg : null;
 }
 
 function current_organization_name(): string

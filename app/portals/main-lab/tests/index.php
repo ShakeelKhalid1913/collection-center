@@ -30,16 +30,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($code === '' || $name === '') {
                 $message = flash_error('Code and Name are required.');
             } else {
+                $refValPost = trim((string)($_POST['reference_value'] ?? ($_POST['range'] ?? '')));
+                $normValPost = trim((string)($_POST['normal_value'] ?? ''));
                 $testData = [
                     'code' => $code,
                     'name' => $name,
                     'category' => $category !== '' ? $category : 'General',
                     'price' => (float)($_POST['price'] ?? 0),
                     'sample_type' => $_POST['sample'] ?? 'Blood',
-                    'unit' => $_POST['unit'] ?? '',
-                    'normal_range' => $_POST['reference_value'] ?? ($_POST['range'] ?? '—'),
-                    'normal_value' => $_POST['normal_value'] ?? '',
-                    'reference_value' => $_POST['reference_value'] ?? '',
+                    'unit' => trim((string)($_POST['unit'] ?? '')),
+                    'normal_range' => $refValPost,
+                    'normal_value' => $normValPost,
+                    'reference_value' => $refValPost,
                     'methodology' => $_POST['methodology'] ?? '',
                     'result_type' => $_POST['result_type'] ?? 'Numeric',
                     'result_options' => trim((string)($_POST['result_options'] ?? '')),
@@ -143,12 +145,18 @@ if (!empty($editingParams)) {
                     <input type="text" name="param_unit[]" class="field text-sm" value="{$pUn}" placeholder="g/dl">
                 </div>
                 <div>
-                    <label class="field-label text-xs">Normal Value <span class="text-slate-400 font-normal">(Double line)</span></label>
-                    <textarea name="param_normal[]" rows="2" class="field text-sm" placeholder="e.g. Male: 13.0 - 18.0&#10;Female: 12.0 - 16.5" style="min-height: 48px; resize: vertical;">{$pNorm}</textarea>
+                    <div class="flex items-center justify-between">
+                        <label class="field-label text-xs">Normal Value <span class="text-slate-400 font-normal">(Double line)</span></label>
+                        <button type="button" onclick="this.closest('div').nextElementSibling.value=''" class="text-[10px] font-semibold text-rose-600 hover:text-rose-800 cursor-pointer">Clear</button>
+                    </div>
+                    <textarea name="param_normal[]" rows="2" class="field text-sm" placeholder="Leave blank if none" style="min-height: 48px; resize: vertical;">{$pNorm}</textarea>
                 </div>
                 <div>
-                    <label class="field-label text-xs">Reference Range <span class="text-slate-400 font-normal">(Double line)</span></label>
-                    <textarea name="param_range[]" rows="2" class="field text-sm" placeholder="e.g. Male: 13.0 - 18.0&#10;Female: 12.0 - 16.5" style="min-height: 48px; resize: vertical;">{$pRef}</textarea>
+                    <div class="flex items-center justify-between">
+                        <label class="field-label text-xs">Reference Range <span class="text-slate-400 font-normal">(Double line)</span></label>
+                        <button type="button" onclick="this.closest('div').nextElementSibling.value=''" class="text-[10px] font-semibold text-rose-600 hover:text-rose-800 cursor-pointer">Clear</button>
+                    </div>
+                    <textarea name="param_range[]" rows="2" class="field text-sm" placeholder="Leave blank if none" style="min-height: 48px; resize: vertical;">{$pRef}</textarea>
                 </div>
                 <div class="flex items-end pb-1">
                     <button type="button" class="btn btn-secondary text-sm font-bold text-red-600 hover:bg-red-50 hover:border-red-300" style="padding:0.4rem 0.65rem;" data-remove-param title="Remove Parameter">&times;</button>
@@ -180,11 +188,18 @@ $valDept = $editingTest['category'] ?? '';
 $valPrice = (string)($editingTest['price'] ?? '0');
 $valSample = e($editingTest['sample_type'] ?? 'Blood');
 $valUnit = e($editingTest['unit'] ?? '');
-$valNorm = e($editingTest['normal_value'] ?? '');
-$valRef = e($editingTest['reference_value'] ?? ($editingTest['normal_range'] ?? ''));
+$valNorm = (string)($editingTest['normal_value'] ?? '');
+$valRef = ($editingTest !== null && array_key_exists('reference_value', $editingTest) && $editingTest['reference_value'] !== null)
+    ? (string)$editingTest['reference_value']
+    : (string)($editingTest['normal_range'] ?? '');
 $valMethod = e($editingTest['methodology'] ?? '');
-$valResultType = $editingTest['result_type'] ?? 'Numeric';
-$valResultOptions = e($editingTest['result_options'] ?? '');
+$rawResType = strtolower(trim((string)($editingTest['result_type'] ?? 'numeric')));
+$valResultType = match ($rawResType) {
+    'options' => 'Options',
+    'text' => 'Text',
+    default => 'Numeric',
+};
+$valResultOptions = (string)($editingTest['result_options'] ?? '');
 
 $formHtml = <<<HTML
 <form method="post" class="grid gap-3 p-4 sm:grid-cols-3 sm:p-6 border-b border-slate-200">
@@ -205,8 +220,8 @@ $formHtml .= select_field('Department', 'category', $deptOpts, $valDept, true);
 $formHtml .= form_field('Price (Rs.)', 'price', 'number', $valPrice);
 $formHtml .= form_field('Sample Type', 'sample', 'text', $valSample);
 $formHtml .= form_field('Unit (general)', 'unit', 'text', $valUnit, 'e.g. g/dl, mg/dl', true);
-$formHtml .= '<div><label class="field-label">Normal Value <span class="text-xs text-slate-400 font-normal">(Double line)</span></label><textarea name="normal_value" rows="2" class="field text-sm" placeholder="e.g. Male: 13.0 - 18.0&#10;Female: 12.0 - 16.5" style="min-height: 48px; resize: vertical;">' . e($valNorm) . '</textarea></div>';
-$formHtml .= '<div><label class="field-label">Reference Range <span class="text-xs text-slate-400 font-normal">(Double line)</span></label><textarea name="reference_value" rows="2" class="field text-sm" placeholder="e.g. Male: 13.0 - 18.0&#10;Female: 12.0 - 16.5" style="min-height: 48px; resize: vertical;">' . e($valRef) . '</textarea></div>';
+$formHtml .= '<div><div class="flex items-center justify-between"><label class="field-label">Normal Value <span class="text-xs text-slate-400 font-normal">(Double line)</span></label><button type="button" onclick="this.closest(\'div\').nextElementSibling.value=\'\'" class="text-[11px] font-semibold text-rose-600 hover:text-rose-800 cursor-pointer" title="Remove normal value">Clear</button></div><textarea name="normal_value" rows="2" class="field text-sm" placeholder="Leave blank if none (e.g. screening serology)" style="min-height: 48px; resize: vertical;">' . e($valNorm) . '</textarea></div>';
+$formHtml .= '<div><div class="flex items-center justify-between"><label class="field-label">Reference Range <span class="text-xs text-slate-400 font-normal">(Double line)</span></label><button type="button" onclick="this.closest(\'div\').nextElementSibling.value=\'\'" class="text-[11px] font-semibold text-rose-600 hover:text-rose-800 cursor-pointer" title="Remove reference range">Clear</button></div><textarea name="reference_value" rows="2" class="field text-sm" placeholder="Leave blank if none (e.g. screening serology)" style="min-height: 48px; resize: vertical;">' . e($valRef) . '</textarea></div>';
 $formHtml .= select_field('Result Type', 'result_type', $resultTypeOpts, $valResultType, true);
 $formHtml .= form_field('Dropdown Options', 'result_options', 'text', $valResultOptions, 'e.g. Positive|Negative or Reactive|Non-Reactive', true);
 

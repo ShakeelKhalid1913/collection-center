@@ -42,12 +42,6 @@ if ($isSuper) {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
-    if (isset($_POST['renumber_pending'])) {
-        $startNum = (int)($_POST['next_lab_seq'] ?? 5055);
-        if ($startNum <= 0) $startNum = 5055;
-        $count = lab_repo()->renumberPendingEntries($orgId, $startNum);
-        $message = flash_success("Renumbered {$count} existing pending entries sequentially starting from {$startNum}.");
-    } else {
         // 1. Save branding & letterhead settings
         $result = save_branding_request($orgId);
 
@@ -80,7 +74,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $message = $result['ok']
         ? flash_success('Letterhead branding and doctor signatories saved successfully for ' . $currentOrgName . ' (' . $orgId . ').')
         : flash_error($result['message']);
-    }
 }
 
 $s = branding_settings($orgId);
@@ -566,31 +559,11 @@ $content = <<<HTML
                     </label>
                 </div>
 
-                <div class="p-4 bg-slate-50/80 rounded-xl border border-slate-200 mt-4 space-y-3">
-                    <div>
-                        <label class="block text-xs font-bold text-slate-800 mb-1">
-                            Report Sub-Heading Title (Bar Below Patient Info)
-                        </label>
-                        <p class="text-[11px] text-slate-500 mb-2">
-                            The title bar printed directly below the patient metadata block (e.g. <code>DIAGNOSTIC REPORT</code>). You can customize this to your preferred title or your lab's name, or click the quick presets below. (Previously showed "DEPARTMENT OF LABORATORY MEDICINE").
-                        </p>
-                        <div class="flex items-center gap-2">
-                            <input type="text" name="report_heading_title" id="report_heading_title_input" value="{$sReportHeadingTitle}" class="w-full max-w-md px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-slate-900 focus:border-slate-900 font-semibold" placeholder="e.g. DIAGNOSTIC REPORT or LABORATORY REPORT">
-                        </div>
-                        <div class="flex flex-wrap gap-1.5 mt-2">
-                            <span class="text-[11px] font-semibold text-slate-400 py-0.5">Quick Presets:</span>
-                            <button type="button" class="px-2 py-0.5 text-[11px] font-bold rounded-md bg-white border border-slate-300 hover:bg-slate-100 text-slate-700" onclick="document.getElementById('report_heading_title_input').value='DIAGNOSTIC REPORT'">DIAGNOSTIC REPORT (Standard)</button>
-                            <button type="button" class="px-2 py-0.5 text-[11px] font-bold rounded-md bg-white border border-slate-300 hover:bg-slate-100 text-slate-700" onclick="document.getElementById('report_heading_title_input').value='LABORATORY REPORT'">LABORATORY REPORT</button>
-                            <button type="button" class="px-2 py-0.5 text-[11px] font-bold rounded-md bg-white border border-slate-300 hover:bg-slate-100 text-slate-700" onclick="document.getElementById('report_heading_title_input').value='PATHOLOGY REPORT'">PATHOLOGY REPORT</button>
-                            <button type="button" class="px-2 py-0.5 text-[11px] font-bold rounded-md bg-white border border-slate-300 hover:bg-slate-100 text-slate-700" onclick="document.getElementById('report_heading_title_input').value='auto'">Auto (Per Department)</button>
-                        </div>
-                    </div>
-                    <div class="pt-2.5 border-t border-slate-200">
-                        <label class="inline-flex items-center gap-2.5 cursor-pointer">
-                            <input type="checkbox" name="hide_report_title_bar" value="1" class="rounded border-slate-300 text-slate-900 focus:ring-slate-900 w-4 h-4"{$hideReportTitleBarChecked}>
-                            <span class="text-xs font-semibold text-slate-700">Hide title bar completely (do not print any sub-heading bar below patient info)</span>
-                        </label>
-                    </div>
+                <div class="p-4 bg-slate-50/80 rounded-xl border border-slate-200 mt-4">
+                    <label class="inline-flex items-center gap-2.5 cursor-pointer">
+                        <input type="checkbox" name="hide_report_title_bar" value="1" class="rounded border-slate-300 text-slate-900 focus:ring-slate-900 w-4 h-4"{$hideReportTitleBarChecked}>
+                        <span class="text-xs font-semibold text-slate-700">Hide department title bar completely (do not print the sub-heading bar below patient info)</span>
+                    </label>
                 </div>
 
                 <div class="p-4 bg-indigo-50/70 rounded-xl border border-indigo-200 mt-4 space-y-3">
@@ -616,12 +589,6 @@ $content = <<<HTML
                                 <input type="number" name="next_lab_seq" value="{$sNextLabSeq}" class="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg font-mono font-bold text-indigo-900 bg-white" placeholder="5055">
                                 <p class="text-[10px] text-slate-500 mt-1">Next booked patient will receive this number and increment automatically (e.g. 5055, 5056, 5057...).</p>
                             </div>
-                        </div>
-                        <div class="mt-3 pt-3 border-t border-indigo-200/80 flex flex-wrap items-center justify-between gap-2">
-                            <p class="text-[11px] text-slate-600">Want to renumber all existing pending entries in sequence starting from this number?</p>
-                            <button type="submit" name="renumber_pending" value="1" onclick="return confirm('Renumber all current pending entries to run in sequence starting from this number?');" class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm transition-all cursor-pointer">
-                                <i class="fa-solid fa-arrow-down-1-9 mr-1"></i> Renumber Pending Entries Now
-                            </button>
                         </div>
                     </div>
                 </div>

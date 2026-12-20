@@ -81,13 +81,18 @@ if (isset($_GET['expense_saved'])) {
     $expenseFeedback = flash_success('Expense logged successfully.');
 }
 
-// Fetch lab entries
+// Ensure due_payments table exists
+dues_repo();
+
+// Fetch lab entries (paid_at_booking excludes later due_payments so recoveries count on their collection date)
 $sqlLab = "SELECT 'Laboratory' AS dept, le.lab_no AS ref_no, le.patient_id, le.patient_name,
-                  le.tests AS study_title, le.amount, le.paid, le.discount, le.status, le.created_at,
+                  le.tests AS study_title, le.amount,
+                  GREATEST(0, le.paid - COALESCE((SELECT SUM(dp.amount_paid) FROM due_payments dp WHERE dp.lab_no = le.lab_no AND dp.organization_id = le.organization_id), 0)) AS paid,
+                  le.discount, le.status, le.created_at,
                   le.created_by, le.doctor, le.branch, le.branch_id,
                   COALESCE(p.phone, '—') AS patient_phone
            FROM lab_entries le
-           LEFT JOIN patients p ON (p.id = le.patient_id OR p.patient_no = le.patient_id)
+           LEFT JOIN patients p ON p.organization_id = le.organization_id AND (p.id = le.patient_id OR p.patient_no = le.patient_id)
            WHERE le.organization_id = :org AND DATE(le.created_at) BETWEEN :dt_from AND :dt_to";
 $paramsLab = ['org' => $orgId, 'dt_from' => $dateFrom, 'dt_to' => $dateTo];
 
@@ -106,8 +111,8 @@ $sqlImg = "SELECT s.modality AS dept, s.scan_no AS ref_no, s.patient_id, s.patie
                   s.radiologist AS created_by, s.radiologist AS doctor, 'IMG-01' AS branch, s.branch_id,
                   COALESCE(p.phone, '—') AS patient_phone, s.lab_no
            FROM imaging_scans s
-           LEFT JOIN patients p ON (p.id = s.patient_id OR p.patient_no = s.patient_id)
-           WHERE (s.organization_id = :org OR s.organization_id = 'ORG-001') AND DATE(s.scan_date) BETWEEN :dt_from AND :dt_to";
+           LEFT JOIN patients p ON p.organization_id = s.organization_id AND (p.id = s.patient_id OR p.patient_no = s.patient_id)
+           WHERE s.organization_id = :org AND DATE(s.scan_date) BETWEEN :dt_from AND :dt_to";
 $paramsImg = ['org' => $orgId, 'dt_from' => $dateFrom, 'dt_to' => $dateTo];
 
 if ($branchFilter !== '') {
@@ -306,6 +311,53 @@ if ($modality === 'all') {
     $combined = $filtered;
 }
 
+// Include due payments collected in this date range (counted on payment_date, not booking date)
+if ($modality === 'all' || strtolower($modality) === 'laboratory') {
+    $sqlDueRec = "SELECT dp.lab_no AS ref_no, dp.patient_id, dp.patient_name, dp.amount_paid AS paid,
+                         dp.payment_date AS created_at, dp.collected_by AS created_by, dp.receipt_no,
+                         le.doctor, le.branch, le.branch_id, le.tests AS original_tests, le.created_at AS booked_at,
+                         COALESCE(p.phone, '—') AS patient_phone
+                  FROM due_payments dp
+                  LEFT JOIN lab_entries le ON le.lab_no = dp.lab_no AND le.organization_id = dp.organization_id
+                  LEFT JOIN patients p ON p.organization_id = dp.organization_id AND (p.id = dp.patient_id OR p.patient_no = dp.patient_id)
+                  WHERE dp.organization_id = :org AND DATE(dp.payment_date) BETWEEN :dt_from AND :dt_to";
+    $paramsDueRec = ['org' => $orgId, 'dt_from' => $dateFrom, 'dt_to' => $dateTo];
+    if ($branchFilter !== '') {
+        $sqlDueRec .= " AND (le.branch_id = :branch OR le.branch = :branch2)";
+        $paramsDueRec['branch'] = $branchFilter;
+        $paramsDueRec['branch2'] = $branchFilter;
+    }
+    foreach (db()->fetchAll($sqlDueRec, $paramsDueRec) as $dpr) {
+        $origTests = trim((string)($dpr['original_tests'] ?? ''));
+        $bookedRaw = trim((string)($dpr['booked_at'] ?? ''));
+        $bookedFmt = ($bookedRaw !== '' && strtotime($bookedRaw)) ? date('d-M-Y h:i A', strtotime($bookedRaw)) : '';
+        $rcpNo = trim((string)($dpr['receipt_no'] ?? ''));
+        $combined[] = [
+            'is_due_recovery' => true,
+            'dept' => 'Due Recovery',
+            'ref_no' => (string)$dpr['ref_no'],
+            'patient_id' => (string)($dpr['patient_id'] ?? ''),
+            'patient_name' => (string)($dpr['patient_name'] ?? ''),
+            'study_title' => $origTests,
+            'booked_fmt' => $bookedFmt,
+            'receipt_no' => $rcpNo,
+            'gross' => 0.0,
+            'amount' => 0.0,
+            'discount' => 0.0,
+            'net' => 0.0,
+            'paid' => (float)($dpr['paid'] ?? 0),
+            'due' => 0.0,
+            'status' => 'paid',
+            'created_at' => (string)($dpr['created_at'] ?? ''),
+            'created_by' => (string)($dpr['created_by'] ?? 'Counter'),
+            'doctor' => (string)($dpr['doctor'] ?? ''),
+            'branch' => (string)($dpr['branch'] ?? ''),
+            'branch_id' => (string)($dpr['branch_id'] ?? ''),
+            'patient_phone' => (string)($dpr['patient_phone'] ?? '—'),
+        ];
+    }
+}
+
 // Sort by created_at ASC
 usort($combined, static fn($a, $b) => strcmp((string)$a['created_at'], (string)$b['created_at']));
 
@@ -346,6 +398,75 @@ foreach ($combined as $c) {
 
 $netRevenue = $totalNet;
 
+// Compute Laboratory & Radiology Doctor Shares separately for Daily Closing Slip
+$shareMap = doctor_share_repo()->getShareMap($orgId);
+$labDoctorShareTotal = 0.0;
+$radDoctorShareTotal = 0.0;
+$radShareByDoc = [];
+foreach ($combined as $c) {
+    $docName = trim((string)($c['doctor'] ?? ''));
+    if ($docName === '') {
+        continue;
+    }
+    $docKey = mb_strtolower($docName);
+    $bd = $c['breakdown'] ?? null;
+
+    if (is_array($bd) && !empty($bd['items'])) {
+        $labNet = (float)($bd['lab']['net'] ?? 0.0);
+        if (!empty($bd['lab']['has_lab']) && $labNet > 0) {
+            $rule = $shareMap['laboratory'][$docKey] ?? null;
+            if ($rule) {
+                $labDoctorShareTotal += \App\Repositories\DoctorShareRepository::calculateShare($rule, $labNet, 1);
+            }
+        }
+        $radNet = 0.0;
+        $radCount = 0;
+        foreach ($bd['items'] as $it) {
+            $itDept = strtolower(trim((string)($it['department'] ?? 'Laboratory')));
+            if ($itDept !== 'laboratory' && !str_contains($itDept, 'lab') && !str_contains($itDept, 'path')) {
+                $radNet += (float)($it['allocated_net'] ?? 0.0);
+                $radCount++;
+            }
+        }
+        if ($radCount > 0 && $radNet > 0) {
+            $rule = $shareMap['radiology'][$docKey] ?? null;
+            if ($rule) {
+                $amt = \App\Repositories\DoctorShareRepository::calculateShare($rule, $radNet, $radCount);
+                $radDoctorShareTotal += $amt;
+                $radShareByDoc[$docName] = ($radShareByDoc[$docName] ?? 0.0) + $amt;
+            }
+        }
+        continue;
+    }
+
+    $deptStr = strtolower(trim((string)($c['dept'] ?? '')));
+    $isLabDept = ($deptStr === 'laboratory' || str_contains($deptStr, 'lab') || str_contains($deptStr, 'path'));
+    $netAmt = (float)($c['net'] ?? max(0.0, (float)($c['gross'] ?? 0) - (float)($c['discount'] ?? 0)));
+
+    if ($isLabDept) {
+        $rule = $shareMap['laboratory'][$docKey] ?? null;
+        if ($rule) {
+            $labDoctorShareTotal += \App\Repositories\DoctorShareRepository::calculateShare($rule, $netAmt, 1);
+        }
+    } else {
+        $rule = $shareMap['radiology'][$docKey] ?? null;
+        if ($rule) {
+            $amt = \App\Repositories\DoctorShareRepository::calculateShare($rule, $netAmt, 1);
+            $radDoctorShareTotal += $amt;
+            $radShareByDoc[$docName] = ($radShareByDoc[$docName] ?? 0.0) + $amt;
+        }
+    }
+}
+$labDoctorShareFmt = number_format($labDoctorShareTotal, 0);
+$radDoctorShareFmt = number_format($radDoctorShareTotal, 0);
+$radShareBreakdownParts = [];
+foreach ($radShareByDoc as $rDoc => $rAmt) {
+    $radShareBreakdownParts[] = e($rDoc) . ': <strong>Rs ' . number_format($rAmt, 0) . '</strong>';
+}
+$radShareBreakdownHtml = !empty($radShareBreakdownParts)
+    ? ('<div class="text-[11px] text-indigo-800 pt-1 border-t border-slate-200"><strong>Radiology Doctor Shares:</strong> ' . implode(' &nbsp;|&nbsp; ', $radShareBreakdownParts) . '</div>')
+    : '';
+
 // Settings for branding
 $settings = branding_settings($orgId);
 $labName = e($settings['name'] ?? 'Diagnostic Center & Laboratory');
@@ -362,43 +483,13 @@ $modalityLabels = [
 
 $selectedModalityLabel = $modalityLabels[$modality] ?? ($modality . ' Summary');
 
-// Table rows for screen and print
-$slipRows = '';
-$idx = 0;
-foreach ($combined as $item) {
-    $idx++;
-    $time = date('h:i A', strtotime((string)$item['created_at']));
-    $ref = e((string)$item['ref_no']);
-    $pName = e((string)$item['patient_name']);
-    $pPhone = e((string)$item['patient_phone']);
-    $deptBadge = '<span class="badge badge-teal text-[10px]">' . e((string)$item['dept']) . '</span>';
-    $studies = e((string)$item['study_title']);
-    $g = (float)($item['gross'] ?? $item['amount']);
-    $d = (float)$item['discount'];
-    $net = isset($item['net']) ? (float)$item['net'] : max(0.0, $g - $d);
-    $p = (float)$item['paid'];
-    $due = isset($item['due']) ? (float)$item['due'] : max(0.0, $net - $p);
+// Chunk into 20 items per page for print
+$chunks = !empty($combined) ? array_chunk($combined, 20) : [[]];
+$totalPages = count($chunks);
+$globalIdx = 0;
+$sheetsHtml = '';
 
-    $slipRows .= '<tr>'
-        . '<td class="py-2 px-3 text-xs text-slate-500">' . $idx . '</td>'
-        . '<td class="py-2 px-3 text-xs font-mono">' . $time . '</td>'
-        . '<td class="py-2 px-3 text-xs font-mono font-bold text-slate-900">' . $ref . '</td>'
-        . '<td class="py-2 px-3 text-xs font-bold text-slate-800">' . $pName . '<br><span class="text-[10px] text-slate-400 font-normal">' . $pPhone . '</span></td>'
-        . '<td class="py-2 px-3 text-xs">' . $deptBadge . '</td>'
-        . '<td class="py-2 px-3 text-xs text-slate-600 max-w-xs truncate" title="' . $studies . '">' . $studies . '</td>'
-        . '<td class="py-2 px-3 text-xs text-right font-medium">Rs ' . number_format($g, 0) . '</td>'
-        . '<td class="py-2 px-3 text-xs text-right text-rose-600">Rs ' . number_format($d, 0) . '</td>'
-        . '<td class="py-2 px-3 text-xs text-right font-medium text-slate-700">Rs ' . number_format($net, 0) . '</td>'
-        . '<td class="py-2 px-3 text-xs text-right font-bold text-emerald-700">Rs ' . number_format($p, 0) . '</td>'
-        . '<td class="py-2 px-3 text-xs text-right font-bold ' . ($due > 0 ? 'text-amber-700' : 'text-slate-400') . '">Rs ' . number_format($due, 0) . '</td>'
-        . '</tr>';
-}
-
-if ($slipRows === '') {
-    $slipRows = '<tr><td colspan="11" class="text-center py-8 text-slate-400 text-xs">No patient entries recorded for this date and department.</td></tr>';
-}
-
-// Fetch expenses for active date range and organization
+// Fetch expenses for active date range and organization (needed for summary box)
 $sqlExp = "SELECT id, title, category, amount, payment_mode, expense_date, created_at
            FROM expenses
            WHERE organization_id = :org AND expense_date BETWEEN :dt_from AND :dt_to
@@ -412,17 +503,14 @@ $netCashInDrawer = max(0.0, $totalPaid - $totalExpenses);
 
 $totalExpensesFmt = number_format($totalExpenses, 0);
 $netCashInDrawerFmt = number_format($netCashInDrawer, 0);
-
-// Branch options if Main Lab
-$branchOpts = '';
-if (!$isCollectionCenter) {
-    $branches = db()->fetchAll("SELECT id, code, name FROM branches WHERE organization_id = :org", ['org' => $orgId]);
-    $branchOpts = '<option value="">All Branches / Centers</option>';
-    foreach ($branches as $b) {
-        $sel = $branchFilter === $b['id'] || $branchFilter === $b['code'] ? ' selected' : '';
-        $branchOpts .= '<option value="' . e((string)$b['code']) . '"' . $sel . '>' . e((string)$b['name']) . ' (' . e((string)$b['code']) . ')</option>';
-    }
-}
+$totalPaidFmt = number_format($totalPaid, 0);
+$totalDueFmt = number_format($totalDue, 0);
+$totalGrossFmt = number_format($totalGross, 0);
+$totalDiscountFmt = number_format($totalDiscount, 0);
+$totalNetFmt = number_format($totalNet, 0);
+$generatedTime = date('d-M-Y h:i A');
+$operatorName = e($user['name'] ?? 'Counter');
+$displayRange = ($dateFrom === $dateTo) ? date('d M Y', strtotime($dateFrom)) : (date('d M Y', strtotime($dateFrom)) . ' — ' . date('d M Y', strtotime($dateTo)));
 
 // Department breakdowns HTML
 $deptRowsHtml = '';
@@ -451,8 +539,193 @@ foreach ($deptStats as $dName => $s) {
 
     $printDeptBadges[] = e($dName) . ': <strong>Rs ' . number_format($sPaid, 0) . '</strong>';
 }
-
 $printDeptBadgesHtml = implode(' &nbsp;|&nbsp; ', $printDeptBadges);
+
+foreach ($chunks as $pageIdx => $chunkItems) {
+    $pageNum = $pageIdx + 1;
+    $isFirst = ($pageNum === 1);
+    $isLast = ($pageNum === $totalPages);
+    $pageClass = 'closing-slip-sheet' . (!$isLast ? ' page-break' : '');
+
+    // Header for this sheet
+    if ($isFirst) {
+        $headerHtml = <<<HTML
+        <div class="border-b-2 border-slate-900 pb-3 mb-3 text-center">
+            <div class="flex items-center justify-between text-xs text-slate-500 mb-1">
+                <span class="font-bold text-slate-700 uppercase tracking-wider">DAILY FINANCIAL CLOSING SLIP</span>
+                <span class="font-mono font-bold text-slate-800">Page {$pageNum} of {$totalPages}</span>
+            </div>
+            <h2 class="text-xl font-black uppercase text-slate-900 tracking-wider">{$labName}</h2>
+            <div class="text-xs text-slate-600 font-medium">{$labPhone}</div>
+            <div class="inline-block mt-1.5 px-3 py-0.5 bg-slate-900 text-white rounded text-xs font-bold uppercase tracking-wider">
+                {$selectedModalityLabel}
+            </div>
+            <div class="text-xs text-slate-500 mt-1">
+                Reconciliation Period: <strong class="text-slate-900">{$displayRange}</strong> &nbsp;|&nbsp; 
+                Generated: <strong class="text-slate-900">{$generatedTime}</strong> &nbsp;|&nbsp; 
+                Operator: <strong class="text-slate-900">{$operatorName}</strong>
+            </div>
+        </div>
+        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-3 space-y-2 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                <div>Total Patients: <strong class="font-mono text-sm text-slate-900">{$totalPatients}</strong></div>
+                <div>Total Payment Generated: <strong class="font-mono text-sm text-emerald-800">Rs {$totalPaidFmt}</strong></div>
+                <div>Lab Dr Share: <strong class="font-mono text-sm text-teal-800">Rs {$labDoctorShareFmt}</strong></div>
+                <div>Radiology Dr Share: <strong class="font-mono text-sm text-indigo-800">Rs {$radDoctorShareFmt}</strong></div>
+                <div>Daily Expenses: <strong class="font-mono text-sm text-rose-600">-Rs {$totalExpensesFmt}</strong></div>
+                <div>Net Drawer Handover: <strong class="font-mono text-sm text-indigo-900">Rs {$netCashInDrawerFmt}</strong></div>
+            </div>
+            <div class="text-[11px] text-slate-600">
+                <strong>Payment by Department:</strong> {$printDeptBadgesHtml}
+            </div>
+            {$radShareBreakdownHtml}
+        </div>
+HTML;
+    } else {
+        $headerHtml = <<<HTML
+        <div class="border-b-2 border-slate-900 pb-2 mb-3">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h3 class="text-base font-black uppercase text-slate-900 tracking-wider">{$labName}</h3>
+                    <div class="text-[11px] text-slate-600">Daily Financial Closing Slip &bull; {$selectedModalityLabel} &bull; {$displayRange}</div>
+                </div>
+                <div class="text-right text-xs">
+                    <span class="font-mono font-bold text-slate-800 block">Page {$pageNum} of {$totalPages}</span>
+                    <span class="text-[10px] text-slate-500">Operator: {$operatorName}</span>
+                </div>
+            </div>
+        </div>
+HTML;
+    }
+
+    $chunkRows = '';
+    foreach ($chunkItems as $item) {
+        $globalIdx++;
+        $createdTs = strtotime((string)$item['created_at']);
+        $datePart = $createdTs ? date('d-M-Y', $createdTs) : '—';
+        $timePart = $createdTs ? date('h:i A', $createdTs) : '—';
+        $timeHtml = '<span class="whitespace-nowrap font-semibold text-slate-800">' . $datePart . '</span><br><span class="whitespace-nowrap text-[10px] text-slate-500 font-mono">' . $timePart . '</span>';
+
+        $ref = e((string)$item['ref_no']);
+        $pId = e((string)($item['patient_id'] ?? ''));
+        $refHtml = '<span class="whitespace-nowrap font-bold text-slate-900 font-mono">' . $ref . '</span>';
+        if ($pId !== '' && $pId !== $ref) {
+            $refHtml .= '<br><span class="whitespace-nowrap text-[10px] text-slate-500 font-mono">MR: ' . $pId . '</span>';
+        }
+
+        $pName = e((string)$item['patient_name']);
+        $pPhone = e((string)$item['patient_phone']);
+        $isDueRecovery = !empty($item['is_due_recovery']);
+        $deptBadge = $isDueRecovery
+            ? '<span class="badge bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold whitespace-nowrap">Due Recovery</span>'
+            : '<span class="badge badge-teal text-[10px] whitespace-nowrap">' . e((string)$item['dept']) . '</span>';
+        $studies = e((string)$item['study_title']);
+        if ($isDueRecovery) {
+            $subtitleParts = [];
+            $subtitleParts[] = '<span class="inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold border border-amber-300 mr-1">DUE RECOVERY</span>';
+            if ($studies !== '') {
+                $subtitleParts[] = '<span class="font-semibold text-slate-800">' . $studies . '</span>';
+            }
+            if (!empty($item['booked_fmt'])) {
+                $subtitleParts[] = '<span class="text-slate-600">· Test done / due on <strong class="text-slate-800">' . e((string)$item['booked_fmt']) . '</strong></span>';
+            }
+            if (!empty($item['receipt_no'])) {
+                $subtitleParts[] = '<span class="text-slate-500 font-mono">(' . e((string)$item['receipt_no']) . ')</span>';
+            }
+            $subtitleHtml = implode(' ', $subtitleParts);
+            $rowBgClass = 'bg-amber-50/60 text-[10px] text-slate-700 border-b border-amber-200';
+        } else {
+            $subtitleHtml = '<span class="font-bold text-slate-700">Tests / Studies:</span> ' . ($studies !== '' ? $studies : '—');
+            $rowBgClass = 'bg-slate-50/80 text-[10px] text-slate-600 border-b border-slate-200';
+        }
+        $g = (float)($item['gross'] ?? $item['amount']);
+        $d = (float)$item['discount'];
+        $net = isset($item['net']) ? (float)$item['net'] : max(0.0, $g - $d);
+        $p = (float)$item['paid'];
+        $due = isset($item['due']) ? (float)$item['due'] : max(0.0, $net - $p);
+
+        $chunkRows .= '<tr>'
+            . '<td class="py-1.5 px-2.5 text-xs text-slate-500 whitespace-nowrap">' . $globalIdx . '</td>'
+            . '<td class="py-1.5 px-2.5 text-xs font-mono">' . $timeHtml . '</td>'
+            . '<td class="py-1.5 px-2.5 text-xs">' . $refHtml . '</td>'
+            . '<td class="py-1.5 px-2.5 text-xs font-bold text-slate-800">' . $pName . '<br><span class="text-[10px] text-slate-400 font-normal whitespace-nowrap">' . $pPhone . '</span></td>'
+            . '<td class="py-1.5 px-2 text-xs">' . $deptBadge . '</td>'
+            . '<td class="py-1.5 px-2.5 text-xs text-right font-medium whitespace-nowrap">Rs ' . number_format($g, 0) . '</td>'
+            . '<td class="py-1.5 px-2.5 text-xs text-right text-rose-600 whitespace-nowrap">Rs ' . number_format($d, 0) . '</td>'
+            . '<td class="py-1.5 px-2.5 text-xs text-right font-medium text-slate-700 whitespace-nowrap">Rs ' . number_format($net, 0) . '</td>'
+            . '<td class="py-1.5 px-2.5 text-xs text-right font-bold text-emerald-700 whitespace-nowrap">Rs ' . number_format($p, 0) . '</td>'
+            . '<td class="py-1.5 px-2.5 text-xs text-right font-bold whitespace-nowrap ' . ($due > 0 ? 'text-amber-700' : 'text-slate-400') . '">Rs ' . number_format($due, 0) . '</td>'
+            . '</tr>'
+            . '<tr class="' . $rowBgClass . '">'
+            . '<td colspan="10" class="py-1 px-2.5 font-normal leading-relaxed">' . $subtitleHtml . '</td>'
+            . '</tr>';
+    }
+
+    if ($chunkRows === '') {
+        $chunkRows = '<tr><td colspan="10" class="text-center py-8 text-slate-400 text-xs">No patient entries recorded for this date and department.</td></tr>';
+    }
+
+    $chunkFootHtml = '';
+    if ($isLast) {
+        $chunkFootHtml = <<<HTML
+        <tfoot>
+            <tr class="border-t-2 border-slate-900 bg-slate-50 font-bold text-xs">
+                <td colspan="5" class="py-2.5 px-3 uppercase text-right">Grand Total:</td>
+                <td class="py-2.5 px-3 text-right">Rs {$totalGrossFmt}</td>
+                <td class="py-2.5 px-3 text-right text-rose-600">Rs {$totalDiscountFmt}</td>
+                <td class="py-2.5 px-3 text-right text-slate-900">Rs {$totalNetFmt}</td>
+                <td class="py-2.5 px-3 text-right text-emerald-800 text-sm">Rs {$totalPaidFmt}</td>
+                <td class="py-2.5 px-3 text-right text-amber-800">Rs {$totalDueFmt}</td>
+            </tr>
+        </tfoot>
+HTML;
+    }
+
+    $screenDivider = (!$isLast) ? '<div class="no-print my-6 border-b-2 border-dashed border-slate-200"></div>' : '';
+
+    $sheetsHtml .= <<<HTML
+    <div class="{$pageClass}">
+        <div class="closing-slip-content">
+            {$headerHtml}
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead>
+                        <tr class="border-y border-slate-200 bg-slate-50/70 text-[11px] font-bold uppercase text-slate-500 tracking-wider">
+                            <th class="py-2 px-2.5 whitespace-nowrap">#</th>
+                            <th class="py-2 px-2.5 whitespace-nowrap">Date / Time</th>
+                            <th class="py-2 px-2.5 whitespace-nowrap">Lab / MR #</th>
+                            <th class="py-2 px-2.5 whitespace-nowrap">Patient</th>
+                            <th class="py-2 px-2 whitespace-nowrap">Dept</th>
+                            <th class="py-2 px-2.5 text-right whitespace-nowrap">Total Bill</th>
+                            <th class="py-2 px-2.5 text-right whitespace-nowrap">Discount</th>
+                            <th class="py-2 px-2.5 text-right whitespace-nowrap">Final Bill</th>
+                            <th class="py-2 px-2.5 text-right whitespace-nowrap">Paid</th>
+                            <th class="py-2 px-2.5 text-right whitespace-nowrap">Remaining Due</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        {$chunkRows}
+                    </tbody>
+                    {$chunkFootHtml}
+                </table>
+            </div>
+        </div>
+
+        <!-- Signatures (stick to bottom of EVERY page) -->
+        <div class="closing-slip-signatures grid grid-cols-2 gap-8 pt-6 mt-6 border-t border-slate-300 text-xs">
+            <div>
+                <div class="border-t border-slate-400 w-48 pt-1 text-center font-bold">Desk Cashier / Operator</div>
+                <div class="text-[10px] text-slate-400 text-center">Handover Signature</div>
+            </div>
+            <div class="text-right">
+                <div class="border-t border-slate-400 w-48 ml-auto pt-1 text-center font-bold">Pathologist / Manager</div>
+                <div class="text-[10px] text-slate-400 text-center">Closing Verified &amp; Stamped</div>
+            </div>
+        </div>
+    </div>
+    {$screenDivider}
+HTML;
+}
 
 // Expenses rows HTML
 $expenseRowsHtml = '';
@@ -484,35 +757,28 @@ $selPeriodDaily = ($period === 'daily') ? 'selected' : '';
 $selPeriodWeekly = ($period === 'weekly') ? 'selected' : '';
 $selPeriodMonthly = ($period === 'monthly') ? 'selected' : '';
 $selPeriodCustom = ($period === 'custom') ? 'selected' : '';
-$displayRange = ($dateFrom === $dateTo) ? date('d M Y', strtotime($dateFrom)) : (date('d M Y', strtotime($dateFrom)) . ' — ' . date('d M Y', strtotime($dateTo)));
+$branchOpts = '';
+if (!$isCollectionCenter) {
+    try {
+        $orgBranches = db()->fetchAll(
+            "SELECT id, code, name FROM branches WHERE organization_id = :org ORDER BY name ASC",
+            ['org' => $orgId]
+        );
+        if (!empty($orgBranches)) {
+            $branchOpts .= '<option value="">All Branches</option>';
+            foreach ($orgBranches as $br) {
+                $bVal = (string)($br['id'] ?? '');
+                $bLabel = trim((string)($br['name'] ?? '') . (!empty($br['code']) ? ' (' . $br['code'] . ')' : ''));
+                $sel = ($branchFilter === $bVal || $branchFilter === (string)($br['code'] ?? '')) ? ' selected' : '';
+                $branchOpts .= '<option value="' . e($bVal) . '"' . $sel . '>' . e($bLabel) . '</option>';
+            }
+        }
+    } catch (\Throwable $ignored) {}
+}
 $branchScopeHtml = ($branchOpts !== '') ? '<div><label class="field-label text-[11px] mb-1">Branch Scope</label><select name="branch" class="field text-xs font-semibold py-1.5" onchange="this.form.submit()">' . $branchOpts . '</select></div>' : '';
 $modalityMiniCardsHtml = ($breakdownsHtml !== '' && $modality === 'all') ? '<div class="grid gap-3 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-5">' . $breakdownsHtml . '</div>' : '';
-$generatedTime = date('d-M-Y h:i A');
-$operatorName = e($user['name'] ?? 'Counter');
-$totalPaidFmt = number_format($totalPaid, 0);
-$totalDueFmt = number_format($totalDue, 0);
-$totalGrossFmt = number_format($totalGross, 0);
-$totalDiscountFmt = number_format($totalDiscount, 0);
-$totalNetFmt = number_format($totalNet, 0);
 
 $content .= <<<HTML
-<style>
-@media print {
-    body * { visibility: hidden !important; }
-    .closing-slip-print, .closing-slip-print * { visibility: visible !important; }
-    .closing-slip-print {
-        position: absolute !important;
-        left: 0 !important;
-        top: 0 !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        border: none !important;
-        box-shadow: none !important;
-    }
-}
-</style>
 <div class="no-print space-y-5">
     <!-- Filter Bar -->
     <div class="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-card">
@@ -680,79 +946,8 @@ $content .= <<<HTML
 
 <!-- Printable Slip Container -->
 <div class="mt-6 bg-white border border-slate-200/90 rounded-3xl p-6 shadow-card print:border-none print:shadow-none print:p-0 print:m-0 print-area closing-slip-print">
-    <!-- Header on Print -->
-    <div class="border-b-2 border-slate-900 pb-4 mb-4 text-center">
-        <h2 class="text-xl font-black uppercase text-slate-900 tracking-wider">{$labName}</h2>
-        <div class="text-xs text-slate-600 font-medium">{$labPhone}</div>
-        <div class="inline-block mt-2 px-3 py-1 bg-slate-900 text-white rounded text-xs font-bold uppercase tracking-wider">
-            {$selectedModalityLabel}
-        </div>
-        <div class="text-xs text-slate-500 mt-1">
-            Reconciliation Date: <strong class="text-slate-900">{$date}</strong> &nbsp;|&nbsp; 
-            Generated: <strong class="text-slate-900">{$generatedTime}</strong> &nbsp;|&nbsp; 
-            Operator: <strong class="text-slate-900">{$operatorName}</strong>
-        </div>
-    </div>
-
-    <!-- Summary Box -->
-    <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-4 space-y-2 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-            <div>Total Patients: <strong class="font-mono text-sm text-slate-900">{$totalPatients}</strong></div>
-            <div>Total Payment Generated: <strong class="font-mono text-sm text-emerald-800">Rs {$totalPaidFmt}</strong></div>
-            <div>Daily Expenses: <strong class="font-mono text-sm text-rose-600">-Rs {$totalExpensesFmt}</strong></div>
-            <div>Net Drawer Handover: <strong class="font-mono text-sm text-indigo-900">Rs {$netCashInDrawerFmt}</strong></div>
-        </div>
-        <div class="text-[11px] text-slate-600">
-            <strong>Payment by Department:</strong> {$printDeptBadgesHtml}
-        </div>
-    </div>
-
-    <!-- Line Items Table -->
-    <div class="overflow-x-auto">
-        <table class="w-full text-left border-collapse">
-            <thead>
-                <tr class="border-y border-slate-200 bg-slate-50/70 text-[11px] font-bold uppercase text-slate-500 tracking-wider">
-                    <th class="py-2 px-3">#</th>
-                    <th class="py-2 px-3">Time</th>
-                    <th class="py-2 px-3">Lab / MR #</th>
-                    <th class="py-2 px-3">Patient</th>
-                    <th class="py-2 px-3">Dept</th>
-                    <th class="py-2 px-3">Studies / Tests</th>
-                    <th class="py-2 px-3 text-right">Total Bill</th>
-                    <th class="py-2 px-3 text-right">Discount (Less)</th>
-                    <th class="py-2 px-3 text-right">Final Bill</th>
-                    <th class="py-2 px-3 text-right">Paid</th>
-                    <th class="py-2 px-3 text-right">Remaining Due</th>
-                </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100">
-                {$slipRows}
-            </tbody>
-            <tfoot>
-                <tr class="border-t-2 border-slate-900 bg-slate-50 font-bold text-xs">
-                    <td colspan="6" class="py-2.5 px-3 uppercase text-right">Grand Total:</td>
-                    <td class="py-2.5 px-3 text-right">Rs {$totalGrossFmt}</td>
-                    <td class="py-2.5 px-3 text-right text-rose-600">Rs {$totalDiscountFmt}</td>
-                    <td class="py-2.5 px-3 text-right text-slate-900">Rs {$totalNetFmt}</td>
-                    <td class="py-2.5 px-3 text-right text-emerald-800 text-sm">Rs {$totalPaidFmt}</td>
-                    <td class="py-2.5 px-3 text-right text-amber-800">Rs {$totalDueFmt}</td>
-                </tr>
-            </tfoot>
-        </table>
-    </div>
-
-    <!-- Signatures -->
-    <div class="hidden print:grid grid-cols-2 gap-8 pt-12 mt-8 border-t border-slate-300 text-xs">
-        <div>
-            <div class="border-t border-slate-400 w-48 pt-1 text-center font-bold">Desk Cashier / Operator</div>
-            <div class="text-[10px] text-slate-400 text-center">Handover Signature</div>
-        </div>
-        <div class="text-right">
-            <div class="border-t border-slate-400 w-48 ml-auto pt-1 text-center font-bold">Pathologist / Manager</div>
-            <div class="text-[10px] text-slate-400 text-center">Closing Verified &amp; Stamped</div>
-        </div>
-    </div>
+    {$sheetsHtml}
 </div>
 HTML;
 
-render_page('Daily Financial Closing', $portal, 'financial-closing', $content);
+render_page('Daily Financial Closing', $portal, 'financial-closing', $content, true);

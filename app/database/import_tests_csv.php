@@ -11,13 +11,19 @@ declare(strict_types=1);
 function import_tests_from_csv(PDO $pdo, string $csvPath, string $orgId = 'ORG-001'): array
 {
     $logs = [];
-    if (!is_file($csvPath)) {
-        throw new RuntimeException("tests.csv not found at {$csvPath}");
+    if (!is_file($csvPath) || !is_readable($csvPath)) {
+        return [
+            'count' => 0,
+            'logs' => ["Notice: tests.csv not found at {$csvPath}. Keeping existing tests catalog."],
+        ];
     }
 
-    $handle = fopen($csvPath, 'rb');
+    $handle = @fopen($csvPath, 'rb');
     if ($handle === false) {
-        throw new RuntimeException("Could not open tests.csv");
+        return [
+            'count' => 0,
+            'logs' => ["Notice: Could not open tests.csv for reading. Keeping existing tests catalog."],
+        ];
     }
 
     // Strip UTF-8 BOM if present
@@ -26,15 +32,18 @@ function import_tests_from_csv(PDO $pdo, string $csvPath, string $orgId = 'ORG-0
         rewind($handle);
     }
 
-    $header = fgetcsv($handle);
+    $header = fgetcsv($handle, 0, ',', '"', '\\');
     if ($header === false) {
         fclose($handle);
-        throw new RuntimeException('tests.csv is empty');
+        return [
+            'count' => 0,
+            'logs' => ['tests.csv is empty, preserving existing tests.'],
+        ];
     }
     $header = array_map(static fn($h) => trim((string)$h), $header);
 
     $rows = [];
-    while (($data = fgetcsv($handle)) !== false) {
+    while (($data = fgetcsv($handle, 0, ',', '"', '\\')) !== false) {
         if ($data === [null] || $data === false) {
             continue;
         }

@@ -16,6 +16,7 @@ class LabEntryRepository
         static $ensured = false;
         if (!$ensured) {
             $ensured = true;
+            PatientRepository::cleanupDuplicateTitles($this->db);
             $pdo = $this->db->getPdo();
             try { $pdo->exec("ALTER TABLE lab_entries ADD COLUMN reporting_doctor VARCHAR(255) NULL"); } catch (\Throwable) {}
             try { $pdo->exec("ALTER TABLE lab_entries ADD COLUMN reporting_doctor_quals VARCHAR(255) NULL"); } catch (\Throwable) {}
@@ -26,6 +27,7 @@ class LabEntryRepository
             try { $pdo->exec("ALTER TABLE lab_entries ADD COLUMN is_report_locked TINYINT(1) NOT NULL DEFAULT 0"); } catch (\Throwable) {}
             try { $pdo->exec("ALTER TABLE lab_entries ADD COLUMN report_locked_at DATETIME NULL"); } catch (\Throwable) {}
             try { $pdo->exec("ALTER TABLE lab_entries ADD COLUMN report_locked_by VARCHAR(100) NULL"); } catch (\Throwable) {}
+            try { $pdo->exec("ALTER TABLE lab_entries ADD COLUMN created_by VARCHAR(64) NULL"); } catch (\Throwable) {}
 
             // Auto-repair past imaging_scans records where full order total was cloned instead of split
             try {
@@ -106,11 +108,13 @@ class LabEntryRepository
 
         $orderBy = match ($sort) {
             'lab_no_asc' => "ORDER BY CASE
+                WHEN lab_no REGEXP '^[A-Za-z]+-[0-9]+$' THEN CAST(SUBSTRING_INDEX(lab_no, '-', -1) AS UNSIGNED)
                 WHEN lab_no REGEXP '^[A-Za-z]+-[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(lab_no, '-', 2), '-', -1) AS UNSIGNED)
                 WHEN lab_no REGEXP '^[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(lab_no, '-', 1) AS UNSIGNED)
                 ELSE 0
             END ASC, CAST(SUBSTRING_INDEX(lab_no, '-', -1) AS UNSIGNED) ASC, created_at ASC",
             'lab_no_desc' => "ORDER BY CASE
+                WHEN lab_no REGEXP '^[A-Za-z]+-[0-9]+$' THEN CAST(SUBSTRING_INDEX(lab_no, '-', -1) AS UNSIGNED)
                 WHEN lab_no REGEXP '^[A-Za-z]+-[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(lab_no, '-', 2), '-', -1) AS UNSIGNED)
                 WHEN lab_no REGEXP '^[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(lab_no, '-', 1) AS UNSIGNED)
                 ELSE 0
@@ -120,6 +124,7 @@ class LabEntryRepository
             'patient_asc' => "ORDER BY patient_name ASC",
             'patient_desc' => "ORDER BY patient_name DESC",
             default => "ORDER BY CASE
+                WHEN lab_no REGEXP '^[A-Za-z]+-[0-9]+$' THEN CAST(SUBSTRING_INDEX(lab_no, '-', -1) AS UNSIGNED)
                 WHEN lab_no REGEXP '^[A-Za-z]+-[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(lab_no, '-', 2), '-', -1) AS UNSIGNED)
                 WHEN lab_no REGEXP '^[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(lab_no, '-', 1) AS UNSIGNED)
                 ELSE 0
@@ -158,16 +163,19 @@ class LabEntryRepository
 
         $orderBy = match ($sort) {
             'lab_no_asc' => "ORDER BY CASE
+                WHEN le.lab_no REGEXP '^[A-Za-z]+-[0-9]+$' THEN CAST(SUBSTRING_INDEX(le.lab_no, '-', -1) AS UNSIGNED)
                 WHEN le.lab_no REGEXP '^[A-Za-z]+-[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(le.lab_no, '-', 2), '-', -1) AS UNSIGNED)
                 WHEN le.lab_no REGEXP '^[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(le.lab_no, '-', 1) AS UNSIGNED)
                 ELSE 0
             END ASC, CAST(SUBSTRING_INDEX(le.lab_no, '-', -1) AS UNSIGNED) ASC",
             'lab_no_desc' => "ORDER BY CASE
+                WHEN le.lab_no REGEXP '^[A-Za-z]+-[0-9]+$' THEN CAST(SUBSTRING_INDEX(le.lab_no, '-', -1) AS UNSIGNED)
                 WHEN le.lab_no REGEXP '^[A-Za-z]+-[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(le.lab_no, '-', 2), '-', -1) AS UNSIGNED)
                 WHEN le.lab_no REGEXP '^[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(le.lab_no, '-', 1) AS UNSIGNED)
                 ELSE 0
             END DESC, CAST(SUBSTRING_INDEX(le.lab_no, '-', -1) AS UNSIGNED) DESC",
             default => "ORDER BY CASE
+                WHEN le.lab_no REGEXP '^[A-Za-z]+-[0-9]+$' THEN CAST(SUBSTRING_INDEX(le.lab_no, '-', -1) AS UNSIGNED)
                 WHEN le.lab_no REGEXP '^[A-Za-z]+-[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(le.lab_no, '-', 2), '-', -1) AS UNSIGNED)
                 WHEN le.lab_no REGEXP '^[0-9]{4}-[0-9]+$' THEN CAST(SUBSTRING_INDEX(le.lab_no, '-', 1) AS UNSIGNED)
                 ELSE 0
@@ -223,104 +231,65 @@ class LabEntryRepository
         );
         if ($row) return $row;
 
-        // 3. Fallback across all organizations (e.g. for super admin or cross-lab lookup)
-        $row = $this->db->fetchOne(
-            "SELECT * FROM lab_entries WHERE (lab_no = :exact OR lab_no LIKE :suffix1 OR patient_id LIKE :suffix2) ORDER BY created_at DESC LIMIT 1",
-            ['exact' => $clean, 'suffix1' => $needle, 'suffix2' => $needle]
-        );
-        return $row ?: null;
-    }
-
-    public function renumberPendingEntries(string $orgId = 'ORG-001', int $startSeq = 5055): int
-    {
-        $settings = setting_repo()->getSettings($orgId);
-        $prefixPattern = !empty($settings['lab_no_prefix']) ? (string)$settings['lab_no_prefix'] : 'L-{YEAR}-';
-        $prefix = str_ireplace(['{year}', '{y}'], date('Y'), $prefixPattern);
-        $prefix = str_ireplace(['{month}', '{m}'], date('m'), $prefix);
-        if (strcasecmp(trim($prefixPattern), 'none') === 0) {
-            $prefix = '';
-        }
-
-        $pendingEntries = $this->db->fetchAll(
-            "SELECT id, lab_no, created_at FROM lab_entries 
-             WHERE organization_id = :org 
-               AND (status IN ('pending', 'collected', 'in_progress') OR sample_status IN ('pending', 'collected'))
-             ORDER BY created_at ASC, id ASC",
-            ['org' => $orgId]
-        );
-
-        $curSeq = $startSeq;
-        $count = 0;
-        foreach ($pendingEntries as $entry) {
-            $oldLabNo = (string)$entry['lab_no'];
-            $sep = ($prefix !== '' && !str_ends_with($prefix, '-') && !str_ends_with($prefix, '/')) ? '-' : '';
-            $newLabNo = ($prefix !== '') ? ($prefix . $sep . sprintf('%04d', $curSeq)) : (string)$curSeq;
-
-            if ($oldLabNo !== $newLabNo) {
-                try {
-                    $this->db->execute("UPDATE lab_entries SET lab_no = :new WHERE id = :id", ['new' => $newLabNo, 'id' => $entry['id']]);
-                    $this->db->execute("UPDATE results SET lab_no = :new WHERE lab_no = :old", ['new' => $newLabNo, 'old' => $oldLabNo]);
-                    $this->db->execute("UPDATE samples SET lab_no = :new WHERE lab_no = :old", ['new' => $newLabNo, 'old' => $oldLabNo]);
-                    $this->db->execute("UPDATE due_payments SET lab_no = :new WHERE lab_no = :old", ['new' => $newLabNo, 'old' => $oldLabNo]);
-                    $this->db->execute("UPDATE imaging_scans SET lab_no = :new WHERE lab_no = :old", ['new' => $newLabNo, 'old' => $oldLabNo]);
-                    $count++;
-                } catch (\Throwable $e) {}
-            }
-            $curSeq++;
-        }
-
-        try {
-            $this->db->execute(
-                "UPDATE lab_settings SET next_lab_seq = :nextSeq WHERE organization_id = :org",
-                ['nextSeq' => $curSeq, 'org' => $orgId]
+        // 3. Fallback across all organizations ONLY when no organization scope is active (e.g. super admin)
+        if ($orgId === null || $orgId === '') {
+            $row = $this->db->fetchOne(
+                "SELECT * FROM lab_entries WHERE (lab_no = :exact OR lab_no LIKE :suffix1 OR patient_id LIKE :suffix2) ORDER BY created_at DESC LIMIT 1",
+                ['exact' => $clean, 'suffix1' => $needle, 'suffix2' => $needle]
             );
-        } catch (\Throwable $e) {}
-
-        return $count;
+            return $row ?: null;
+        }
+        return null;
     }
 
     public function generateNextLabNo(string $orgId = 'ORG-001', bool $peekOnly = false): string
     {
         $settings = setting_repo()->getSettings($orgId);
-        $prefixPattern = !empty($settings['lab_no_prefix']) ? (string)$settings['lab_no_prefix'] : 'L-{YEAR}-';
-        $prefix = str_ireplace(['{year}', '{y}'], date('Y'), $prefixPattern);
-        $prefix = str_ireplace(['{month}', '{m}'], date('m'), $prefix);
-        if (strcasecmp(trim($prefixPattern), 'none') === 0) {
+        $prefix = 'L-';
+        if (!empty($settings['lab_no_prefix']) && strcasecmp(trim((string)$settings['lab_no_prefix']), 'none') === 0) {
             $prefix = '';
-        }
-
-        $seq = null;
-        if (!empty($settings['next_lab_seq']) && (int)$settings['next_lab_seq'] > 0) {
-            $seq = (int)$settings['next_lab_seq'];
-        } else {
-            $recent = $this->db->fetchAll(
-                "SELECT lab_no FROM lab_entries WHERE organization_id = :org ORDER BY id DESC LIMIT 100",
-                ['org' => $orgId]
-            );
-            $maxNum = 5054;
-            foreach ($recent as $r) {
-                if (preg_match('/(\d+)$/', (string)$r['lab_no'], $matches)) {
-                    $n = (int)$matches[1];
-                    if ($n > $maxNum && $n < 999999) {
-                        $maxNum = $n;
-                    }
-                }
+        } elseif (!empty($settings['lab_no_prefix'])) {
+            $cleanPrefix = preg_replace('/\{[a-zA-Z]+\}[-_]?/i', '', (string)$settings['lab_no_prefix']);
+            $cleanPrefix = trim($cleanPrefix);
+            if ($cleanPrefix !== '') {
+                $prefix = str_ends_with($cleanPrefix, '-') ? $cleanPrefix : $cleanPrefix . '-';
             }
-            $seq = $maxNum + 1;
         }
 
-        if ($prefix !== '') {
-            $sep = (str_ends_with($prefix, '-') || str_ends_with($prefix, '/')) ? '' : '-';
-            $labNo = $prefix . $sep . sprintf('%04d', $seq);
-        } else {
-            $labNo = (string)$seq;
+        $row = $this->db->fetchOne(
+            "SELECT MAX(CAST(SUBSTRING(lab_no, :len) AS UNSIGNED)) AS max_seq
+             FROM lab_entries
+             WHERE organization_id = :org
+               AND lab_no LIKE :like_pref",
+            [
+                'len' => strlen($prefix) + 1,
+                'like_pref' => $prefix . '%',
+                'org' => $orgId
+            ]
+        );
+        $maxExisting = (int)($row['max_seq'] ?? 0);
+        $seqSetting = isset($settings['next_lab_seq']) && (int)$settings['next_lab_seq'] >= 10000 ? (int)$settings['next_lab_seq'] : 10001;
+        $nextSeq = max($seqSetting, $maxExisting + 1, 10001);
+
+        $labNo = $prefix . (string)$nextSeq;
+        // Guarantee uniqueness within this organization even under concurrent requests
+        for ($attempt = 0; $attempt < 50; $attempt++) {
+            $taken = $this->db->fetchOne(
+                "SELECT id FROM lab_entries WHERE organization_id = :org AND lab_no = :lab LIMIT 1",
+                ['org' => $orgId, 'lab' => $labNo]
+            );
+            if (!$taken) {
+                break;
+            }
+            $nextSeq++;
+            $labNo = $prefix . (string)$nextSeq;
         }
 
         if (!$peekOnly) {
             try {
                 $this->db->execute(
-                    "UPDATE lab_settings SET next_lab_seq = :nextSeq WHERE organization_id = :org",
-                    ['nextSeq' => $seq + 1, 'org' => $orgId]
+                    "UPDATE lab_settings SET next_lab_seq = :nextSeq, lab_no_prefix = :pref WHERE organization_id = :org",
+                    ['nextSeq' => $nextSeq + 1, 'pref' => $prefix, 'org' => $orgId]
                 );
             } catch (\Throwable $e) {}
         }
@@ -332,17 +301,34 @@ class LabEntryRepository
     {
         $id = 'LAB-' . bin2hex(random_bytes(6));
         $orgId = (string)($data['organization_id'] ?? 'ORG-001');
+        $normalizedTests = \normalize_tests_list(
+            is_array($data['tests'] ?? null) ? $data['tests'] : (string)($data['tests'] ?? ''),
+            $orgId
+        );
+        if (trim($normalizedTests) === '') {
+            return ['success' => false, 'error' => 'Please select at least one test before saving.'];
+        }
+
         $rawLabNo = trim((string)($data['lab_no'] ?? ''));
         if ($rawLabNo !== '') {
-            $labNo = $rawLabNo;
-            if (preg_match('/(\d+)$/', $rawLabNo, $m)) {
-                $subSeq = (int)$m[1];
-                try {
-                    $this->db->execute(
-                        "UPDATE lab_settings SET next_lab_seq = :nextSeq WHERE organization_id = :org AND (next_lab_seq IS NULL OR next_lab_seq <= :subSeq)",
-                        ['nextSeq' => $subSeq + 1, 'subSeq' => $subSeq, 'org' => $orgId]
-                    );
-                } catch (\Throwable $e) {}
+            $existingLab = $this->db->fetchOne(
+                "SELECT id FROM lab_entries WHERE organization_id = :org AND lab_no = :lab LIMIT 1",
+                ['org' => $orgId, 'lab' => $rawLabNo]
+            );
+            if ($existingLab) {
+                // Prevent duplicate lab_no collision (e.g. two receptionists submitting the same pre-filled slip #)
+                $labNo = $this->generateNextLabNo($orgId, false);
+            } else {
+                $labNo = $rawLabNo;
+                if (preg_match('/(\d+)$/', $rawLabNo, $m)) {
+                    $subSeq = (int)$m[1];
+                    try {
+                        $this->db->execute(
+                            "UPDATE lab_settings SET next_lab_seq = :nextSeq WHERE organization_id = :org AND (next_lab_seq IS NULL OR next_lab_seq <= :subSeq)",
+                            ['nextSeq' => $subSeq + 1, 'subSeq' => $subSeq, 'org' => $orgId]
+                        );
+                    } catch (\Throwable $e) {}
+                }
             }
         } else {
             $labNo = $this->generateNextLabNo($orgId, false);
@@ -353,22 +339,27 @@ class LabEntryRepository
                 ? date('Y-m-d H:i:s', strtotime((string)$data['entry_time']))
                 : date('Y-m-d H:i:s'));
 
+        $createdBy = trim((string)($data['created_by'] ?? ''));
+        if ($createdBy === '' && function_exists('current_user')) {
+            $cu = current_user();
+            $createdBy = trim((string)($cu['name'] ?? $cu['id'] ?? ''));
+        }
+
         $sql = "INSERT INTO lab_entries 
-                (id, organization_id, branch_id, lab_no, patient_id, patient_name, tests, doctor, route, priority, status, sample_status, amount, paid, discount, branch, clinical_notes, created_at)
+                (id, organization_id, branch_id, lab_no, patient_id, patient_name, tests, doctor, route, priority, status, sample_status, amount, paid, discount, branch, clinical_notes, created_by, created_at)
                 VALUES 
-                (:id, :org_id, :branch_id, :lab_no, :patient_id, :patient_name, :tests, :doctor, :route, :priority, :status, :sample_status, :amount, :paid, :discount, :branch, :clinical_notes, :created_at)";
+                (:id, :org_id, :branch_id, :lab_no, :patient_id, :patient_name, :tests, :doctor, :route, :priority, :status, :sample_status, :amount, :paid, :discount, :branch, :clinical_notes, :created_by, :created_at)";
 
         $ok = $this->db->execute($sql, [
             'id' => $id,
-            'org_id' => $data['organization_id'] ?? 'ORG-001',
+            'org_id' => $orgId,
             'branch_id' => $data['branch_id'] ?? 'BR-GULBERG',
             'lab_no' => $labNo,
             'patient_id' => $data['patient_id'] ?? '',
-            'patient_name' => $data['patient_name'] ?? $data['patient'] ?? '',
-            'tests' => \normalize_tests_list(
-                is_array($data['tests']) ? $data['tests'] : (string)($data['tests'] ?? ''),
-                (string)($data['organization_id'] ?? 'ORG-001')
-            ),
+            'patient_name' => function_exists('format_patient_name')
+                ? \format_patient_name('', (string)($data['patient_name'] ?? $data['patient'] ?? ''))
+                : ($data['patient_name'] ?? $data['patient'] ?? ''),
+            'tests' => $normalizedTests,
             'doctor' => $data['doctor'] ?? 'Walk-in / Self',
             'route' => $data['route'] ?? 'Laboratory — Pathology',
             'priority' => $data['priority'] ?? 'Normal',
@@ -379,28 +370,34 @@ class LabEntryRepository
             'discount' => (float)($data['discount'] ?? 0),
             'branch' => $data['branch'] ?? 'CC-01',
             'clinical_notes' => $data['clinical_notes'] ?? '',
+            'created_by' => $createdBy !== '' ? $createdBy : null,
             'created_at' => $createdAt,
         ]);
 
         if ($ok) {
-            $tests = \normalize_tests_list(
-                is_array($data['tests']) ? $data['tests'] : (string)($data['tests'] ?? ''),
-                (string)($data['organization_id'] ?? 'ORG-001')
-            );
+            $tests = $normalizedTests;
+            // Clear any orphaned results rows from a previously deleted order that reused this lab_no
+            try {
+                $this->db->execute(
+                    "DELETE FROM results WHERE lab_no = :lab_no AND organization_id = :org",
+                    ['lab_no' => $labNo, 'org' => $orgId]
+                );
+            } catch (\Throwable $e) {}
+
             // Build proper parameter sheets (CBC → 13 lines, etc.) — no single junk stub
             if ($tests !== '') {
                 (new ResultRepository())->ensureResultsInitialized(
                     $labNo,
                     $tests,
                     (string)($data['patient_name'] ?? $data['patient'] ?? ''),
-                    (string)($data['organization_id'] ?? 'ORG-001')
+                    $orgId
                 );
 
                 // Auto-route any Imaging / Radiology tests (Ultrasound, X-Ray, ECG, CT, MRI) to imaging_scans
                 $this->syncImagingScans($labNo, $tests, $data);
 
                 // If all initialized results have values (e.g. single serology screening tests defaulted to Non Reactive), mark completed
-                $initResults = (new ResultRepository())->getResultsByLabNo($labNo);
+                $initResults = (new ResultRepository())->getResultsByLabNo($labNo, $orgId);
                 if (!empty($initResults)) {
                     $allHaveValues = true;
                     foreach ($initResults as $ir) {
@@ -412,16 +409,17 @@ class LabEntryRepository
                         }
                     }
                     if ($allHaveValues) {
-                        $this->updateStatus($labNo, 'completed');
+                        $this->updateStatus($labNo, 'completed', null, $orgId);
                     }
                 }
             }
 
             if (($data['sample_status'] ?? '') === 'collected') {
                 $this->db->execute(
-                    "INSERT INTO samples (id, lab_no, patient, sample, status, received_at) VALUES (:id, :lab_no, :patient, 'Blood', 'collected', :recv)",
+                    "INSERT INTO samples (id, organization_id, lab_no, patient, sample, status, received_at) VALUES (:id, :org_id, :lab_no, :patient, 'Blood', 'collected', :recv)",
                     [
                         'id' => 'S-' . bin2hex(random_bytes(4)),
+                        'org_id' => $orgId,
                         'lab_no' => $labNo,
                         'patient' => $data['patient_name'] ?? '',
                         'recv' => date('Y-m-d H:i'),
@@ -443,8 +441,8 @@ class LabEntryRepository
 
     public function syncImagingScans(string $labNo, string $tests, array $data): void
     {
-        $testArr = array_filter(array_map('trim', explode(',', $tests)));
         $orgIdVal = (string)($data['organization_id'] ?? 'ORG-001');
+        $testArr = \split_tests_string($tests, $orgIdVal);
         $patientNameVal = (string)($data['patient_name'] ?? $data['patient'] ?? 'Unknown');
         $patientIdVal = (string)($data['patient_id'] ?? '');
         $doctorVal = (string)($data['doctor'] ?? 'Walk-in / Self');
@@ -483,8 +481,8 @@ class LabEntryRepository
                 $scanPaid = (float)($matchedAlloc['allocated_paid'] ?? 0);
 
                 $existingScan = $this->db->fetchOne(
-                    "SELECT id FROM imaging_scans WHERE lab_no = :lab_no AND (study = :st OR study LIKE :st_like) LIMIT 1",
-                    ['lab_no' => $labNo, 'st' => $singleTest, 'st_like' => '%' . $singleTest . '%']
+                    "SELECT id FROM imaging_scans WHERE organization_id = :org AND lab_no = :lab_no AND (study = :st OR study LIKE :st_like) LIMIT 1",
+                    ['org' => $orgIdVal, 'lab_no' => $labNo, 'st' => $singleTest, 'st_like' => '%' . $singleTest . '%']
                 );
                 if (!$existingScan) {
                     $scanId = 'IMG-' . bin2hex(random_bytes(5));
@@ -495,7 +493,7 @@ class LabEntryRepository
                         'mri' => 'MRI',
                         default => 'XR',
                     };
-                    $scanNo = $prefix . '-' . date('Y') . '-' . sprintf('%04d', rand(1000, 9999));
+                    $scanNo = result_repo()->generateNextScanNo($prefix, $orgIdVal);
                     $defTemplate = get_default_imaging_template($singleTest, $deptMeta['id']);
 
                     try {
@@ -541,8 +539,9 @@ class LabEntryRepository
         }
     }
 
-    public function updateEntry(string $labNo, array $data): bool
+    public function updateEntry(string $labNo, array $data, ?string $orgId = null): bool
     {
+        $orgId = \write_scope_org($orgId);
         $fields = [];
         $params = ['lab_no' => $labNo];
         $allowed = [
@@ -555,7 +554,9 @@ class LabEntryRepository
             if (array_key_exists($f, $data)) {
                 $fields[] = "{$f} = :{$f}";
                 if ($f === 'tests') {
-                    $params[$f] = \normalize_tests_list((string)$data[$f]);
+                    $params[$f] = \normalize_tests_list((string)$data[$f], $orgId);
+                } elseif ($f === 'patient_name' && function_exists('format_patient_name')) {
+                    $params[$f] = \format_patient_name('', (string)$data[$f]);
                 } elseif ($f === 'created_at') {
                     $params[$f] = date('Y-m-d H:i:s', strtotime((string)$data[$f]));
                 } else {
@@ -564,66 +565,104 @@ class LabEntryRepository
             }
         }
         if (empty($fields)) return true;
+        $orgClause = '';
+        if ($orgId !== null && $orgId !== '') {
+            $orgClause = ' AND organization_id = :org_id';
+            $params['org_id'] = $orgId;
+        }
         $ok = $this->db->execute(
-            "UPDATE lab_entries SET " . implode(', ', $fields) . " WHERE lab_no = :lab_no",
+            "UPDATE lab_entries SET " . implode(', ', $fields) . " WHERE lab_no = :lab_no{$orgClause}",
             $params
         );
-        if ($ok && !empty($data['tests'])) {
-            $cur = $this->findByLabNo($labNo);
-            if ($cur) {
-                $this->syncImagingScans($labNo, (string)$data['tests'], array_merge($cur, $data));
+        if ($ok) {
+            try {
+                $scanUpdates = [];
+                $scanParams = ['lab_no' => $labNo];
+                if (isset($data['doctor'])) {
+                    $scanUpdates[] = 'doctor = :doc';
+                    $scanParams['doc'] = $data['doctor'];
+                }
+                if (isset($data['patient_name'])) {
+                    $scanUpdates[] = 'patient = :pname';
+                    $scanParams['pname'] = $data['patient_name'];
+                }
+                if (!empty($scanUpdates)) {
+                    $scanOrgClause = '';
+                    if ($orgId !== null && $orgId !== '') {
+                        $scanOrgClause = ' AND organization_id = :org_id';
+                        $scanParams['org_id'] = $orgId;
+                    }
+                    $this->db->execute("UPDATE imaging_scans SET " . implode(', ', $scanUpdates) . " WHERE lab_no = :lab_no{$scanOrgClause}", $scanParams);
+                }
+            } catch (\Throwable $e) {}
+
+            if (!empty($data['tests'])) {
+                $cur = $this->findByLabNo($labNo, $orgId);
+                if ($cur) {
+                    $this->syncImagingScans($labNo, (string)$data['tests'], array_merge($cur, $data));
+                }
             }
         }
         return $ok;
     }
 
-    public function lockBill(string $labNo, string $by): bool
+    public function lockBill(string $labNo, string $by, ?string $orgId = null): bool
     {
         return $this->updateEntry($labNo, [
             'is_bill_locked' => 1,
             'bill_locked_at' => date('Y-m-d H:i:s'),
             'bill_locked_by' => $by,
-        ]);
+        ], $orgId);
     }
 
-    public function unlockBill(string $labNo): bool
+    public function unlockBill(string $labNo, ?string $orgId = null): bool
     {
         return $this->updateEntry($labNo, [
             'is_bill_locked' => 0,
             'bill_locked_at' => null,
             'bill_locked_by' => null,
-        ]);
+        ], $orgId);
     }
 
-    public function lockReport(string $labNo, string $by): bool
+    public function lockReport(string $labNo, string $by, ?string $orgId = null): bool
     {
         return $this->updateEntry($labNo, [
             'is_report_locked' => 1,
             'report_locked_at' => date('Y-m-d H:i:s'),
             'report_locked_by' => $by,
-        ]);
+        ], $orgId);
     }
 
-    public function unlockReport(string $labNo): bool
+    public function unlockReport(string $labNo, ?string $orgId = null): bool
     {
         return $this->updateEntry($labNo, [
             'is_report_locked' => 0,
             'report_locked_at' => null,
             'report_locked_by' => null,
-        ]);
+        ], $orgId);
     }
 
-    public function updateStatus(string $labNo, string $status, ?string $sampleStatus = null): bool
+    public function updateStatus(string $labNo, string $status, ?string $sampleStatus = null, ?string $orgId = null): bool
     {
+        $orgId = \write_scope_org($orgId);
+        $orgClause = ($orgId !== null && $orgId !== '') ? ' AND organization_id = :org' : '';
         if ($sampleStatus !== null) {
+            $params = ['status' => $status, 'sample_status' => $sampleStatus, 'lab_no' => $labNo];
+            if ($orgClause !== '') {
+                $params['org'] = $orgId;
+            }
             return $this->db->execute(
-                "UPDATE lab_entries SET status = :status, sample_status = :sample_status WHERE lab_no = :lab_no",
-                ['status' => $status, 'sample_status' => $sampleStatus, 'lab_no' => $labNo]
+                "UPDATE lab_entries SET status = :status, sample_status = :sample_status WHERE lab_no = :lab_no{$orgClause}",
+                $params
             );
         }
+        $params = ['status' => $status, 'lab_no' => $labNo];
+        if ($orgClause !== '') {
+            $params['org'] = $orgId;
+        }
         return $this->db->execute(
-            "UPDATE lab_entries SET status = :status WHERE lab_no = :lab_no",
-            ['status' => $status, 'lab_no' => $labNo]
+            "UPDATE lab_entries SET status = :status WHERE lab_no = :lab_no{$orgClause}",
+            $params
         );
     }
 
@@ -635,13 +674,20 @@ class LabEntryRepository
      * 4. result_entered (Result Entry)
      * 5. verified (Verified Report Generated)
      */
-    public function updateTransitStatus(string $labNo, string $transitStatus, ?string $notes = null): bool
+    public function updateTransitStatus(string $labNo, string $transitStatus, ?string $notes = null, ?string $orgId = null): bool
     {
+        $orgId = \write_scope_org($orgId);
+        $params = ['ts' => $transitStatus, 'lab_no' => $labNo];
+        $orgClause = '';
+        if ($orgId !== null) {
+            $orgClause = ' AND organization_id = :org';
+            $params['org'] = $orgId;
+        }
         return $this->db->execute(
             "UPDATE lab_entries 
              SET transit_status = :ts, transit_updated_at = NOW() 
-             WHERE lab_no = :lab_no",
-            ['ts' => $transitStatus, 'lab_no' => $labNo]
+             WHERE lab_no = :lab_no{$orgClause}",
+            $params
         );
     }
 
@@ -696,21 +742,29 @@ class LabEntryRepository
         return (float)($row['total'] ?? 0);
     }
 
-    public function deleteByLabNo(string $labNo, string $orgId = 'ORG-001'): bool
+    public function deleteByLabNo(string $labNo, string $orgId = 'ORG-001', bool $allowAnyOrg = false): bool
     {
-        $entry = $this->findByLabNo($labNo);
-        if (!$entry || (string)($entry['organization_id'] ?? '') !== $orgId) {
+        $entry = $this->findByLabNo($labNo, $allowAnyOrg ? null : $orgId);
+        if (!$entry) {
             return false;
         }
+        $targetOrg = (string)($entry['organization_id'] ?? $orgId);
+        if (!$allowAnyOrg && $targetOrg !== $orgId) {
+            return false;
+        }
+        $canonicalLabNo = (string)($entry['lab_no'] ?? $labNo);
 
-        $this->db->execute('DELETE FROM results WHERE lab_no = :lab_no', ['lab_no' => $labNo]);
-        $this->db->execute('DELETE FROM samples WHERE lab_no = :lab_no', ['lab_no' => $labNo]);
-        $this->db->execute('DELETE FROM imaging_scans WHERE lab_no = :lab_no', ['lab_no' => $labNo]);
+        $this->db->execute('DELETE FROM results WHERE lab_no = :lab_no AND organization_id = :org', ['lab_no' => $canonicalLabNo, 'org' => $targetOrg]);
+        $this->db->execute('DELETE FROM samples WHERE lab_no = :lab_no AND organization_id = :org', ['lab_no' => $canonicalLabNo, 'org' => $targetOrg]);
+        $this->db->execute('DELETE FROM imaging_scans WHERE lab_no = :lab_no AND organization_id = :org', ['lab_no' => $canonicalLabNo, 'org' => $targetOrg]);
+        try {
+            $this->db->execute('DELETE FROM due_payments WHERE lab_no = :lab_no AND organization_id = :org', ['lab_no' => $canonicalLabNo, 'org' => $targetOrg]);
+        } catch (\Throwable $e) {}
         $this->db->execute('DELETE FROM lab_entry_tests WHERE lab_entry_id = :id', ['id' => $entry['id']]);
 
         return $this->db->execute(
             'DELETE FROM lab_entries WHERE lab_no = :lab_no AND organization_id = :org',
-            ['lab_no' => $labNo, 'org' => $orgId]
+            ['lab_no' => $canonicalLabNo, 'org' => $targetOrg]
         );
     }
 

@@ -19,21 +19,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
     $action = trim((string)($_POST['action'] ?? ''));
 
     if ($action === 'unlock_bill') {
-        lab_repo()->unlockBill($postLabNo);
+        lab_repo()->unlockBill($postLabNo, $orgId);
         audit_log('UNLOCK_BILL', 'lab_entries', $postLabNo, 'Bill unlocked via Admin Console');
         $message = flash_success("Bill for {$postLabNo} has been unlocked successfully. Staff can now edit this bill.");
     } elseif ($action === 'unlock_report') {
-        lab_repo()->unlockReport($postLabNo);
+        lab_repo()->unlockReport($postLabNo, $orgId);
         audit_log('UNLOCK_REPORT', 'lab_entries', $postLabNo, 'Report unlocked via Admin Console');
         $message = flash_success("Diagnostic report for {$postLabNo} has been unlocked successfully. Results can now be edited.");
     } elseif ($action === 'lock_bill') {
-        lab_repo()->lockBill($postLabNo, current_user()['name'] ?? 'Admin');
+        lab_repo()->lockBill($postLabNo, current_user()['name'] ?? 'Admin', $orgId);
         audit_log('LOCK_BILL', 'lab_entries', $postLabNo, 'Bill locked via Admin Console');
-        $message = flash_success("Bill for {$postLabNo} is now locked. Employees cannot modify it.");
+        $message = flash_success("Bill for {$postLabNo} is now locked. Payment and patient name are protected.");
     } elseif ($action === 'lock_report') {
-        lab_repo()->lockReport($postLabNo, current_user()['name'] ?? 'Admin');
+        lab_repo()->lockReport($postLabNo, current_user()['name'] ?? 'Admin', $orgId);
         audit_log('LOCK_REPORT', 'lab_entries', $postLabNo, 'Report locked via Admin Console');
-        $message = flash_success("Diagnostic report for {$postLabNo} is now locked. Employees cannot modify results.");
+        $message = flash_success("Diagnostic report for {$postLabNo} is now locked. Result fields cannot be edited.");
+    } elseif ($action === 'delete_entry') {
+        $ok = lab_repo()->deleteByLabNo($postLabNo, $orgId, $isSuper);
+        if ($ok) {
+            audit_log('DELETE_ENTRY', 'lab_entries', $postLabNo, 'Permanently deleted locked lab entry via Admin Console');
+            $message = flash_success("Entry {$postLabNo} has been permanently deleted (including results, samples, and bill records).");
+        } else {
+            $message = flash_error("Could not delete entry {$postLabNo}. Please try again.");
+        }
     }
 }
 
@@ -306,12 +314,19 @@ ob_start();
                                         </form>
                                     <?php endif; ?>
 
-                                    <a href="/portals/receipts.php?lab_no=<?= urlencode((string)$e['lab_no']) ?>" target="_blank" class="btn btn-secondary text-xs py-1 px-2" title="View / Edit Bill Slip">
+                                    <a href="/portals/receipts.php?lab_no=<?= urlencode((string)$e['lab_no']) ?>" target="_blank" class="btn btn-secondary text-xs py-1 px-2" title="View / Print Bill Slip">
                                         <i class="fa-solid fa-receipt text-slate-600"></i>
                                     </a>
-                                    <a href="/portals/reports/preview.php?lab_no=<?= urlencode((string)$e['lab_no']) ?>" target="_blank" class="btn btn-secondary text-xs py-1 px-2" title="View Final Report">
+                                    <a href="/portals/reports/preview.php?lab_no=<?= urlencode((string)$e['lab_no']) ?>" target="_blank" class="btn btn-secondary text-xs py-1 px-2" title="View / Print / PDF Report">
                                         <i class="fa-solid fa-eye text-teal-600"></i>
                                     </a>
+                                    <form method="post" class="inline" onsubmit="return confirm('Permanently delete entry <?= $eLab ?> (including results and bill)?');">
+                                        <input type="hidden" name="lab_no" value="<?= $eLab ?>">
+                                        <input type="hidden" name="action" value="delete_entry">
+                                        <button type="submit" class="btn btn-secondary text-xs py-1 px-2 text-rose-700 hover:bg-rose-50 border-rose-200" title="Permanently Delete Entry">
+                                            <i class="fa-solid fa-trash-can"></i>
+                                        </button>
+                                    </form>
                                 </div>
                             </td>
                         </tr>

@@ -30,7 +30,7 @@ $modalityCounts = [
 
 foreach ($allLabEntries as $e) {
     $testsStr = (string)($e['tests'] ?? '');
-    $isImaging = preg_match('/(ultrasound|usg|sonograph|doppler|pelvis|abdomen|kub|x-ray|xray|radiograph|chest pa|ecg|ekg|ct scan|computed tomography|mri)/i', $testsStr)
+    $isImaging = preg_match('/(ultrasound|usg|sonograph|doppler|pelvis|abdomen|kub|\bx[\s-]*ray\b|xray|radiograph|chest pa|ecg|ekg|ct scan|computed tomography|mri)/i', $testsStr)
         || is_narrative_imaging_test($testsStr);
 
     if (!$isImaging) {

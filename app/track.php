@@ -7,13 +7,18 @@ require_once __DIR__ . '/includes/head.php';
 require_once __DIR__ . '/includes/documents.php';
 
 $labNo = trim((string)($_GET['lab_no'] ?? ''));
+$orgId = trim((string)($_GET['org'] ?? ''));
 $entry = null;
 $ctx = null;
 
 if ($labNo !== '') {
-    $entry = lab_repo()->findByLabNo($labNo);
+    $entry = lab_repo()->findByLabNo($labNo, $orgId !== '' ? $orgId : null);
     if ($entry) {
-        $ctx = load_document_context($labNo);
+        $resolvedOrgId = trim((string)($entry['organization_id'] ?? $orgId));
+        if ($resolvedOrgId !== '') {
+            $orgId = $resolvedOrgId;
+        }
+        $ctx = load_document_context((string)($entry['lab_no'] ?? $labNo), $orgId !== '' ? $orgId : null);
     }
 }
 
@@ -36,7 +41,9 @@ if ($curIdx === false) {
     $curIdx = 0;
 }
 
-$settings = branding_settings();
+$settings = ($ctx && !empty($ctx['settings']))
+    ? $ctx['settings']
+    : branding_settings($orgId !== '' ? $orgId : null);
 ?>
 <!DOCTYPE html>
 <html lang="en" class="h-full bg-slate-100">
@@ -75,6 +82,9 @@ $settings = branding_settings();
         <!-- Tracking Search Form -->
         <div class="no-print bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
             <form method="get" action="/track.php" class="flex flex-wrap items-center gap-3">
+                <?php if ($orgId !== ''): ?>
+                    <input type="hidden" name="org" value="<?= e($orgId) ?>">
+                <?php endif; ?>
                 <div class="relative flex-1 min-w-[240px]">
                     <span class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
                         <i class="fa-solid fa-magnifying-glass"></i>
@@ -121,7 +131,7 @@ $settings = branding_settings();
                             <span class="font-mono text-lg font-black tracking-wide text-white bg-white/10 px-2.5 py-0.5 rounded-lg"><?= e($entry['lab_no']) ?></span>
                         </div>
                         <h2 class="text-lg font-extrabold mt-1 text-white"><?= e($entry['patient_name'] ?? '—') ?></h2>
-                        <p class="text-xs text-slate-300 mt-0.5">Tests: <?= e(normalize_tests_list($entry['tests'] ?? '')) ?></p>
+                        <p class="text-xs text-slate-300 mt-0.5">Tests: <?= e(normalize_tests_list($entry['tests'] ?? '', $orgId !== '' ? $orgId : 'ORG-001')) ?></p>
                     </div>
 
                     <div class="flex items-center gap-2">

@@ -78,7 +78,8 @@ $content .= <<<HTML
     .rate-list-document {
         box-shadow: none !important;
         border: none !important;
-        padding: 0 !important;
+        padding: 8mm 12mm !important;
+        box-sizing: border-box !important;
         width: 100% !important;
         max-width: 100% !important;
     }
@@ -125,7 +126,7 @@ $content .= <<<HTML
 </div>
 
 <!-- Printable Document Sheet -->
-<div class="rate-list-document bg-white border border-slate-200/90 rounded-3xl shadow-card p-6 sm:p-10 max-w-5xl mx-auto">
+<div class="print-area rate-list-document bg-white border border-slate-200/90 rounded-3xl shadow-card p-6 sm:p-10 max-w-5xl mx-auto">
     
     <!-- Letterhead Branding Header -->
     <header class="border-b-2 border-slate-900 pb-5 mb-6">

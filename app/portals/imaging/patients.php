@@ -21,9 +21,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['register_p
     if ($name === '') {
         $message = flash_error('Please enter the patient full name.');
     } else {
-        $pId = 'P-' . date('ym') . '-' . sprintf('%03d', rand(100, 999));
         $res = patient_repo()->create([
-            'patient_no' => $pId,
             'title' => $_POST['title'] ?? ($gender === 'Female' ? 'Ms.' : 'Mr.'),
             'full_name' => $name,
             'phone' => $phone,
@@ -33,12 +31,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['register_p
             'city' => $city,
             'organization_id' => $orgId,
         ]);
-        if ($res) {
-            $createdPid = $res['patient_no'] ?? $pId;
+        if (!empty($res['success'])) {
+            $createdPid = (string)($res['patient_no'] ?? $res['id'] ?? '');
             header('Location: /portals/new-scan.php?patient_id=' . urlencode($createdPid));
             exit;
         }
-        $message = flash_error('Could not register patient.');
+        $message = flash_error($res['error'] ?? 'Could not register patient.');
     }
 }
 
@@ -47,7 +45,7 @@ $allPatients = patient_repo()->getAll($orgId);
 $rows = [];
 foreach ($allPatients as $p) {
     $pId = (string)($p['patient_no'] ?? $p['id']);
-    $pName = trim(($p['title'] ?? '') . ' ' . ($p['full_name'] ?? $p['name'] ?? ''));
+    $pName = format_patient_name((string)($p['title'] ?? ''), (string)($p['full_name'] ?? $p['name'] ?? ''));
     $phone = (string)($p['phone'] ?? '—');
     $ageGender = trim(($p['age'] ?? '—') . ' yrs / ' . ($p['gender'] ?? '—'), ' /');
     $city = (string)($p['city'] ?? '—');

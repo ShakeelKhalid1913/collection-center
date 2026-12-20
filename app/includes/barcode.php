@@ -8,7 +8,7 @@ declare(strict_types=1);
  */
 
 if (!function_exists('generate_barcode_svg')) {
-    function generate_barcode_svg(string $text, int $barHeight = 48, int $scale = 2, bool $showText = true): string
+    function generate_barcode_svg(string $text, int $barHeight = 48, int $scale = 2, bool $showText = true, string $align = 'center'): string
     {
         $code128B = [
             ' ' => '212222', '!' => '222122', '"' => '222221', '#' => '121223', '$' => '121322',
@@ -70,7 +70,8 @@ if (!function_exists('generate_barcode_svg')) {
             $totalUnits += (int)$combined[$j];
         }
 
-        $x = 10 * $scale; // 10 units quiet zone
+        $isLeft = ($align === 'left');
+        $x = $isLeft ? 0 : (10 * $scale); // 10 units quiet zone when centered, 0 when left-aligned
         $rects = '';
         $isBar = true;
 
@@ -83,7 +84,9 @@ if (!function_exists('generate_barcode_svg')) {
             $isBar = !$isBar;
         }
 
-        $totalWidth = $x + (10 * $scale);
+        $totalWidth = $x + ($isLeft ? 0 : (10 * $scale));
+        $marginCss = $isLeft ? 'margin:0;' : 'margin:0 auto;';
+
         if ($showText) {
             $svgHeight = $barHeight + 16;
             $textX = $totalWidth / 2;
@@ -95,7 +98,7 @@ if (!function_exists('generate_barcode_svg')) {
         }
 
         return <<<SVG
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {$totalWidth} {$svgHeight}" width="100%" height="auto" style="max-height:{$svgHeight}px;display:block;margin:0 auto;">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {$totalWidth} {$svgHeight}" width="{$totalWidth}" height="{$svgHeight}" shape-rendering="crispEdges" style="width:100%;height:auto;max-height:{$svgHeight}px;display:block;{$marginCss}">
             {$rects}
             {$textNode}
         </svg>

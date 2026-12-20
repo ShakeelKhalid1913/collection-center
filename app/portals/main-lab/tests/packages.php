@@ -22,7 +22,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         
         $selectedTests = $_POST['selected_tests'] ?? [];
         if (is_string($selectedTests)) {
-            $selectedTests = array_filter(array_map('trim', explode(',', $selectedTests)));
+            $selectedTests = split_tests_string($selectedTests, $orgId);
         }
         $testsString = implode(', ', array_unique($selectedTests));
 
@@ -55,7 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $selectedTests = $_POST['selected_tests'] ?? [];
         if (is_string($selectedTests)) {
-            $selectedTests = array_filter(array_map('trim', explode(',', $selectedTests)));
+            $selectedTests = split_tests_string($selectedTests, $orgId);
         }
         $testsString = implode(', ', array_unique($selectedTests));
 
@@ -138,7 +138,7 @@ foreach ($pkgList as $pkg) {
     $saving = max(0, $regular - $price);
     $savingPct = ($regular > 0 && $saving > 0) ? round(($saving / $regular) * 100) : 0;
 
-    $testsArr = array_filter(array_map('trim', explode(',', $testsRaw)));
+        $testsArr = split_tests_string($testsRaw, $orgId);
     $testCount = count($testsArr);
     
     $pillsHtml = '<div class="flex flex-wrap gap-1 max-w-md">';

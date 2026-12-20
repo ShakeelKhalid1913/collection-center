@@ -23,19 +23,10 @@ if ($name !== '') {
     exit;
 }
 
-// Return list of saved doctors
+// Return list of saved doctors from central doctors table
 $savedDoctors = [];
 try {
-    $shares = db()->fetchAll(
-        "SELECT doctor_name FROM doctor_shares WHERE organization_id = :org AND is_active = 1 ORDER BY updated_at DESC, created_at DESC",
-        ['org' => $orgId]
-    );
-    foreach ($shares as $s) {
-        $d = trim((string)$s['doctor_name']);
-        if ($d !== '') {
-            $savedDoctors[] = $d;
-        }
-    }
+    $savedDoctors = doctor_repo()->getNames($orgId);
 } catch (\Throwable) {}
 
 echo json_encode(['success' => true, 'doctors' => $savedDoctors]);

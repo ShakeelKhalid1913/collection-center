@@ -13,6 +13,63 @@ class PatientRepository
     public function __construct()
     {
         $this->db = Database::getInstance();
+        self::cleanupDuplicateTitles($this->db);
+    }
+
+    /**
+     * Auto-repair any existing DB records with duplicated title prefixes
+     * (e.g. patients with title='Mr' & full_name='Mr Kumail', or lab_entries with 'Mr Mr Kumail' / 'Miss Miss Razia').
+     */
+    public static function cleanupDuplicateTitles(Database $db): void
+    {
+        static $ran = false;
+        if ($ran || !$db->isConnected() || !function_exists('strip_patient_title_prefix')) {
+            return;
+        }
+        $ran = true;
+
+        $titleRe = '^(Mr|Mrs|Ms|Miss|Dr|Baby|Master|Mst|Prof)\\.?[[:space:]]+';
+        $dupRe = '^(Mr|Mrs|Ms|Miss|Dr|Baby|Master|Mst|Prof)\\.?[[:space:]]+(Mr|Mrs|Ms|Miss|Dr|Baby|Master|Mst|Prof)\\.?[[:space:]]+';
+
+        try {
+            $dirtyPatients = $db->fetchAll(
+                "SELECT id, title, full_name FROM patients
+                 WHERE (title IS NOT NULL AND TRIM(title) != '' AND full_name REGEXP :t_re)
+                    OR full_name REGEXP :d_re
+                 LIMIT 500",
+                ['t_re' => $titleRe, 'd_re' => $dupRe]
+            );
+            foreach ($dirtyPatients as $p) {
+                $t = trim((string)($p['title'] ?? ''));
+                $orig = (string)($p['full_name'] ?? '');
+                $clean = \strip_patient_title_prefix($orig, $t !== '' ? $t : null);
+                if ($clean !== '' && $clean !== $orig) {
+                    $db->execute("UPDATE patients SET full_name = :n WHERE id = :id", ['n' => $clean, 'id' => $p['id']]);
+                }
+            }
+        } catch (\Throwable $ignored) {}
+
+        foreach ([
+            ['table' => 'lab_entries', 'col' => 'patient_name'],
+            ['table' => 'imaging_scans', 'col' => 'patient'],
+            ['table' => 'due_payments', 'col' => 'patient_name'],
+        ] as $target) {
+            try {
+                $tbl = $target['table'];
+                $col = $target['col'];
+                $rows = $db->fetchAll(
+                    "SELECT id, {$col} AS pname FROM {$tbl} WHERE {$col} REGEXP :d_re LIMIT 500",
+                    ['d_re' => $dupRe]
+                );
+                foreach ($rows as $r) {
+                    $orig = (string)($r['pname'] ?? '');
+                    $clean = \format_patient_name('', $orig);
+                    if ($clean !== '' && $clean !== $orig) {
+                        $db->execute("UPDATE {$tbl} SET {$col} = :n WHERE id = :id", ['n' => $clean, 'id' => $r['id']]);
+                    }
+                }
+            } catch (\Throwable $ignored) {}
+        }
     }
 
     public function getAll(?string $orgId = null, int $limit = 100): array
@@ -34,13 +91,10 @@ class PatientRepository
         }
 
         if ($orgId !== null && $orgId !== '') {
-            $row = $this->db->fetchOne(
+            return $this->db->fetchOne(
                 "SELECT * FROM patients WHERE (id = :id OR patient_no = :patient_no) AND organization_id = :org_id LIMIT 1",
                 ['id' => $id, 'patient_no' => $id, 'org_id' => $orgId]
             );
-            if ($row) {
-                return $row;
-            }
         }
 
         return $this->db->fetchOne(
@@ -102,38 +156,62 @@ class PatientRepository
     public function getNextMrNumber(string $orgId): string
     {
         try {
-            $rows = $this->db->fetchAll(
-                "SELECT patient_no FROM patients WHERE organization_id = :org_id AND patient_no LIKE 'MR%' ORDER BY id DESC LIMIT 50",
+            $row = $this->db->fetchOne(
+                "SELECT MAX(CAST(patient_no AS UNSIGNED)) AS max_seq
+                 FROM patients
+                 WHERE organization_id = :org_id
+                   AND patient_no REGEXP '^[0-9]+$'",
                 ['org_id' => $orgId]
             );
-            $maxSeq = 0;
-            foreach ($rows as $r) {
-                $pno = (string)($r['patient_no'] ?? '');
-                if (preg_match('/(?:MR-?|MR)(\d+)/i', $pno, $m)) {
-                    $val = (int)$m[1];
-                    if ($val > $maxSeq) {
-                        $maxSeq = $val;
-                    }
-                }
+            $maxSeq = (int)($row['max_seq'] ?? 0);
+            if ($maxSeq >= 1000) {
+                return (string)($maxSeq + 1);
             }
-            if ($maxSeq > 0) {
-                return 'MR-' . sprintf('%04d', $maxSeq + 1);
-            }
-            $totalRow = $this->db->fetchOne("SELECT COUNT(*) AS c FROM patients WHERE organization_id = :org_id", ['org_id' => $orgId]);
-            $count = (int)($totalRow['c'] ?? 0);
-            return 'MR-' . sprintf('%04d', $count + 1);
+            return '1001';
         } catch (\Throwable $e) {
-            return 'MR-0001';
+            return '1001';
+        }
+    }
+
+    private function getNextPatientId(): string
+    {
+        try {
+            $row = $this->db->fetchOne(
+                "SELECT MAX(CAST(id AS UNSIGNED)) AS max_id FROM patients WHERE id REGEXP '^[0-9]+$'"
+            );
+            $maxId = (int)($row['max_id'] ?? 0);
+            return (string)max(1, $maxId + 1);
+        } catch (\Throwable $e) {
+            return '1';
         }
     }
 
     public function create(array $data): array
     {
         $this->ensureReferringDoctorColumn();
-        $orgId = (string)($data['organization_id'] ?? 'ORG-001');
+        $orgId = trim((string)($data['organization_id'] ?? 'ORG-001')) ?: 'ORG-001';
         $manualNo = trim((string)($data['patient_no'] ?? ''));
-        $patientNo = $manualNo !== '' ? $manualNo : $this->getNextMrNumber($orgId);
-        $id = $data['id'] ?? ('P-' . bin2hex(random_bytes(4)));
+
+        if ($manualNo !== '') {
+            if (!preg_match('/^\d+$/', $manualNo)) {
+                return ['success' => false, 'error' => 'MR number must contain digits only.'];
+            }
+            $existing = $this->db->fetchOne(
+                "SELECT id FROM patients WHERE organization_id = :org_id AND patient_no = :patient_no LIMIT 1",
+                ['org_id' => $orgId, 'patient_no' => $manualNo]
+            );
+            if ($existing) {
+                return ['success' => false, 'error' => "MR number {$manualNo} already exists in this organization."];
+            }
+            $patientNo = $manualNo;
+        } else {
+            $patientNo = $this->getNextMrNumber($orgId);
+        }
+
+        $providedId = isset($data['id']) ? trim((string)$data['id']) : '';
+        $id = ($providedId !== '' && preg_match('/^\d+$/', $providedId))
+            ? $providedId
+            : $this->getNextPatientId();
 
         $doctor = trim((string)($data['referring_doctor'] ?? $data['doctor'] ?? ''));
 
@@ -182,12 +260,18 @@ class PatientRepository
             $dob = null;
         }
 
+        $rawTitle = trim((string)($data['title'] ?? ''));
+        $rawFullName = trim((string)($data['full_name'] ?? $data['name'] ?? ''));
+        if (function_exists('strip_patient_title_prefix')) {
+            $rawFullName = \strip_patient_title_prefix($rawFullName, $rawTitle !== '' ? $rawTitle : null);
+        }
+
         $params = [
             'id' => $id,
             'org_id' => $data['organization_id'] ?? 'ORG-001',
             'patient_no' => $patientNo,
-            'title' => $data['title'] ?? '',
-            'full_name' => $data['full_name'] ?? $data['name'] ?? '',
+            'title' => $rawTitle,
+            'full_name' => $rawFullName,
             'relation' => $data['relation'] ?? 'Self',
             'relation_of' => $data['relation_of'] ?? '',
             'phone' => $data['phone'] ?? '',
@@ -224,13 +308,56 @@ class PatientRepository
             try {
                 $pName = trim((string)($data['full_name'] ?? $data['name'] ?? ''));
                 $this->db->execute(
-                    "UPDATE lab_entries SET doctor = :doc WHERE (patient_id = :pid OR patient_name = :pname) AND (doctor IS NULL OR doctor = '' OR doctor LIKE 'Walk%')",
-                    ['doc' => $doctor, 'pid' => $id, 'pname' => $pName]
+                    "UPDATE lab_entries SET doctor = :doc WHERE organization_id = :org_id AND (patient_id = :pid OR patient_name = :pname) AND (doctor IS NULL OR doctor = '' OR doctor LIKE 'Walk%')",
+                    ['doc' => $doctor, 'org_id' => $orgId, 'pid' => $id, 'pname' => $pName]
                 );
             } catch (\Throwable $ignored) {}
         }
 
         return ['success' => $ok, 'id' => $id, 'patient_no' => $patientNo];
+    }
+
+    /**
+     * Return lab_no list of any locked bills belonging to this patient.
+     * Used by Bill Lock so patient name/title cannot be altered while a bill is locked.
+     */
+    public function getLockedBillLabNos(string $patientId, ?string $orgId = null): array
+    {
+        if ($patientId === '') {
+            return [];
+        }
+        $pat = $this->findById($patientId, $orgId);
+        $ids = array_values(array_unique(array_filter([
+            $patientId,
+            (string)($pat['id'] ?? ''),
+            (string)($pat['patient_no'] ?? ''),
+        ], static fn($v) => $v !== '')));
+
+        if (empty($ids)) {
+            return [];
+        }
+
+        $placeholders = [];
+        $params = [];
+        foreach ($ids as $idx => $val) {
+            $k = 'pid' . $idx;
+            $placeholders[] = ':' . $k;
+            $params[$k] = $val;
+        }
+
+        $sql = 'SELECT lab_no FROM lab_entries WHERE patient_id IN (' . implode(', ', $placeholders) . ') AND COALESCE(is_bill_locked, 0) = 1';
+        if ($orgId !== null && $orgId !== '') {
+            $sql .= ' AND organization_id = :org_id';
+            $params['org_id'] = $orgId;
+        }
+        $sql .= ' ORDER BY created_at DESC';
+
+        try {
+            $rows = $this->db->fetchAll($sql, $params);
+            return array_values(array_filter(array_map(static fn($r) => (string)($r['lab_no'] ?? ''), $rows)));
+        } catch (\Throwable $e) {
+            return [];
+        }
     }
 
     public function update(string $id, array $data, ?string $orgId = null): bool
@@ -246,6 +373,12 @@ class PatientRepository
             }
         }
 
+        // Bill Lock protection: if this patient has any locked bill, do not allow changing title or full_name
+        $lockedBills = $this->getLockedBillLabNos($id, $orgId);
+        if (!empty($lockedBills)) {
+            unset($data['title'], $data['full_name'], $data['name']);
+        }
+
         $allowed = [
             'title', 'full_name', 'relation', 'relation_of', 'phone', 'phone_alt',
             'email', 'cnic', 'blood_group', 'dob', 'age', 'gender', 'address',
@@ -256,6 +389,19 @@ class PatientRepository
         // Map aliases
         if (isset($data['name']) && !isset($data['full_name'])) {
             $data['full_name'] = $data['name'];
+        }
+        if (array_key_exists('title', $data)) {
+            $data['title'] = trim((string)$data['title']);
+        }
+        if (array_key_exists('full_name', $data) && function_exists('strip_patient_title_prefix')) {
+            $effectiveTitle = array_key_exists('title', $data) ? (string)$data['title'] : '';
+            if (!array_key_exists('title', $data)) {
+                $existingPat = $this->findById($id, $orgId);
+                if ($existingPat) {
+                    $effectiveTitle = trim((string)($existingPat['title'] ?? ''));
+                }
+            }
+            $data['full_name'] = \strip_patient_title_prefix((string)$data['full_name'], $effectiveTitle !== '' ? $effectiveTitle : null);
         }
         if (isset($data['notes']) && !isset($data['internal_notes'])) {
             $data['internal_notes'] = $data['notes'];
@@ -280,7 +426,8 @@ class PatientRepository
             return false;
         }
 
-        $where = "(id = :id OR patient_no = :id)";
+        $where = "(id = :id OR patient_no = :patient_no_match)";
+        $params['patient_no_match'] = $id;
         if ($orgId !== null && $orgId !== '') {
             $where .= " AND organization_id = :org_id";
             $params['org_id'] = $orgId;
@@ -291,14 +438,23 @@ class PatientRepository
 
         if ($ok && $doctor !== '') {
             try {
-                // Update doctor on all lab orders belonging to this patient in the same org
-                $docSql = "UPDATE lab_entries SET doctor = :doc WHERE (patient_id = :id OR patient_id IN (SELECT patient_no FROM patients WHERE id = :id))";
+                // Update doctor on all UNLOCKED lab orders belonging to this patient in the same org
+                $docSql = "UPDATE lab_entries SET doctor = :doc WHERE COALESCE(is_bill_locked, 0) = 0 AND (patient_id = :id OR patient_id IN (SELECT patient_no FROM patients WHERE id = :id))";
                 $docParams = ['doc' => $doctor, 'id' => $id];
                 if ($orgId !== null && $orgId !== '') {
                     $docSql .= " AND organization_id = :org_id";
                     $docParams['org_id'] = $orgId;
                 }
                 $this->db->execute($docSql, $docParams);
+
+                // Update doctor on all imaging scans belonging to this patient in the same org
+                $scanSql = "UPDATE imaging_scans SET doctor = :doc WHERE (patient_id = :id OR patient_id IN (SELECT patient_no FROM patients WHERE id = :id))";
+                $scanParams = ['doc' => $doctor, 'id' => $id];
+                if ($orgId !== null && $orgId !== '') {
+                    $scanSql .= " AND organization_id = :org_id";
+                    $scanParams['org_id'] = $orgId;
+                }
+                $this->db->execute($scanSql, $scanParams);
             } catch (\Throwable $ignored) {}
         }
 

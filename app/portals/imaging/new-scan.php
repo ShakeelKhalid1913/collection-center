@@ -28,7 +28,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     if ($patientId !== '') {
         $p = patient_repo()->findById($patientId);
         if ($p) {
-            $patientName = trim(($p['title'] ?? '') . ' ' . ($p['full_name'] ?? $p['name'] ?? $patientId));
+            $patientName = format_patient_name((string)($p['title'] ?? ''), (string)($p['full_name'] ?? $p['name'] ?? $patientId));
             $patientId = $p['patient_no'] ?? $p['id'] ?? $patientId;
         }
     } elseif ($walkinName !== '') {
@@ -57,7 +57,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     // Resolve selected tests from checkboxes or custom list
     $selectedTests = $_POST['tests'] ?? [];
     if (!is_array($selectedTests)) {
-        $selectedTests = array_filter(array_map('trim', explode(',', (string)$selectedTests)));
+        $selectedTests = split_tests_string((string)$selectedTests, $orgId);
     }
     
     // Custom test name if entered
@@ -137,7 +137,7 @@ $patientOpts = ['' => '— Search / Select Registered Patient —'];
 $allPatients = patient_repo()->getAll($orgId);
 foreach ($allPatients as $p) {
     $pid = $p['patient_no'] ?? $p['id'];
-    $pname = trim(($p['title'] ?? '') . ' ' . ($p['full_name'] ?? $p['name'] ?? ''));
+    $pname = format_patient_name((string)($p['title'] ?? ''), (string)($p['full_name'] ?? $p['name'] ?? ''));
     $patientOpts[$pid] = $pid . ' · ' . $pname . ' · ' . ($p['phone'] ?? 'No Phone');
 }
 
@@ -350,7 +350,7 @@ $patientSelectOpts = '<option value="">— Search / Select Registered Patient �
 foreach ($allPatients as $p) {
     $pid = (string)($p['patient_no'] ?? $p['id'] ?? '');
     if ($pid === '') continue;
-    $pname = trim(($p['title'] ?? '') . ' ' . ($p['full_name'] ?? $p['name'] ?? ''));
+    $pname = format_patient_name((string)($p['title'] ?? ''), (string)($p['full_name'] ?? $p['name'] ?? ''));
     $phone = (string)($p['phone'] ?? '');
     $age = (string)($p['age'] ?? '');
     $gender = (string)($p['gender'] ?? 'Male');

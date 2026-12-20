@@ -14,10 +14,10 @@ if ($orgId === '') {
     $orgId = current_user()['organization_id'] ?? 'ORG-001';
 }
 
-if (!current_user()) {
-    http_response_code(401);
+if ($orgId === '' || !preg_match('/^[A-Za-z0-9_-]{1,64}$/', $orgId)) {
+    http_response_code(400);
     header('Content-Type: text/plain; charset=utf-8');
-    echo 'Unauthorized';
+    echo 'Invalid organization';
     exit;
 }
 
@@ -31,7 +31,7 @@ if ($img === null) {
 
 $mime = preg_replace('/[^a-z0-9.+\-\/]/i', '', $img['mime']) ?: 'image/png';
 header('Content-Type: ' . $mime);
-header('Cache-Control: private, max-age=3600');
+header('Cache-Control: public, max-age=3600');
 header('Content-Length: ' . strlen($img['data']));
 echo $img['data'];
 exit;

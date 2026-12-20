@@ -19,28 +19,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
     $existingEntry = lab_repo()->findByLabNo($postLabNo);
 
     if ($existingEntry) {
+        $canonLabNo = (string)($existingEntry['lab_no'] ?? $postLabNo);
+        $entryOrgId = (string)($existingEntry['organization_id'] ?? $orgId);
         if (isset($_POST['toggle_bill_lock'])) {
             $lockAction = (string)$_POST['toggle_bill_lock'];
             if ($lockAction === 'lock') {
-                lab_repo()->lockBill($postLabNo, current_user()['name'] ?? 'Staff');
-                audit_log('LOCK_BILL', 'lab_entries', $postLabNo, "Bill locked from entry editor by " . (current_user()['name'] ?? 'Staff'));
-                header('Location: /portals/lab-entries/edit.php?lab_no=' . urlencode($postLabNo) . '&bill_locked=1');
+                lab_repo()->lockBill($canonLabNo, current_user()['name'] ?? 'Staff', $entryOrgId);
+                audit_log('LOCK_BILL', 'lab_entries', $canonLabNo, "Bill locked from entry editor by " . (current_user()['name'] ?? 'Staff'));
+                header('Location: /portals/lab-entries/edit.php?lab_no=' . urlencode($canonLabNo) . '&bill_locked=1');
                 exit;
             } elseif ($lockAction === 'unlock') {
                 if (!is_admin_user()) {
                     $message = flash_error('Security Restriction: Only an Admin account can unlock this locked bill.');
                 } else {
-                    lab_repo()->unlockBill($postLabNo);
-                    audit_log('UNLOCK_BILL', 'lab_entries', $postLabNo, "Bill unlocked from entry editor by Admin " . (current_user()['name'] ?? 'Admin'));
-                    header('Location: /portals/lab-entries/edit.php?lab_no=' . urlencode($postLabNo) . '&bill_unlocked=1');
+                    lab_repo()->unlockBill($canonLabNo, $entryOrgId);
+                    audit_log('UNLOCK_BILL', 'lab_entries', $canonLabNo, "Bill unlocked from entry editor by Admin " . (current_user()['name'] ?? 'Admin'));
+                    header('Location: /portals/lab-entries/edit.php?lab_no=' . urlencode($canonLabNo) . '&bill_unlocked=1');
                     exit;
                 }
             }
         }
 
         $isBillLocked = !empty($existingEntry['is_bill_locked']);
-        if ($isBillLocked && !is_admin_user() && !isset($_POST['toggle_bill_lock'])) {
-            $message = flash_error('Security Lock: This bill is locked. Modifying patient registration, tests, or bill amounts requires logging in with an Admin ID.');
+        if ($isBillLocked && !isset($_POST['toggle_bill_lock'])) {
+            $message = flash_error(is_admin_user()
+                ? 'Bill Lock: Patient name, payment, and bill fields are locked. Click "Unlock Bill (Admin)" first to edit this entry.'
+                : 'Security Lock: This bill is locked. Patient name, payment, and tests cannot be changed until an Admin unlocks this bill.');
             $entry = $existingEntry;
         } else {
         $patientName = trim((string)($_POST['patient_name'] ?? $existingEntry['patient_name'] ?? ''));
@@ -57,8 +61,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
             record_doctor_name($doctor, current_user()['organization_id'] ?? 'ORG-001');
         }
 
+        $postedTestsRaw = $_POST['tests'] ?? [];
+        if (!is_array($postedTestsRaw)) {
+            $postedTestsRaw = $postedTestsRaw !== '' ? [$postedTestsRaw] : [];
+        }
+        $postedTestsClean = array_values(array_filter(array_map('trim', $postedTestsRaw)));
+
+        if ($postedTestsClean === []) {
+            $message = flash_error('Please select at least one test for this visit before saving.');
+            $entry = $existingEntry;
+        } else {
         $catalog = resolve_catalog_from_post($_POST);
-        $newTests = !empty($catalog['tests']) ? $catalog['tests'] : ($existingEntry['tests'] ?? '');
+        $newTests = (string)($catalog['tests'] ?? '');
         $amount = $catalog['amount'] > 0 ? $catalog['amount'] : (float)($_POST['amount'] ?? $existingEntry['amount']);
         $paid = isset($_POST['paid']) ? (float)$_POST['paid'] : (float)$existingEntry['paid'];
         $discount = isset($_POST['discount']) ? (float)$_POST['discount'] : (float)$existingEntry['discount'];
@@ -67,16 +81,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
 
         // 1. Update patient demographics in patients table
         $patientId = (string)($existingEntry['patient_id'] ?? '');
-        if ($patientId !== '') {
-            $p = patient_repo()->findById($patientId, $orgId);
-            if ($p && !empty($p['id'])) {
-                patient_repo()->update((string)$p['id'], [
-                    'full_name' => $patientName,
-                    'age' => $patientAge,
-                    'gender' => $patientGender,
-                    'phone' => $patientPhone,
-                    'referring_doctor' => $doctor,
-                ], $orgId);
+        $p = $patientId !== '' ? patient_repo()->findById($patientId, $orgId) : null;
+        if (!$p && $patientName !== '') {
+            $p = db()->fetchOne("SELECT * FROM patients WHERE full_name = :p AND organization_id = :org LIMIT 1", [
+                'p' => $patientName,
+                'org' => $orgId,
+            ]);
+        }
+
+        if ($p && !empty($p['id'])) {
+            patient_repo()->update((string)$p['id'], [
+                'full_name' => $patientName,
+                'age' => $patientAge,
+                'gender' => $patientGender,
+                'phone' => $patientPhone,
+                'referring_doctor' => $doctor,
+            ], $orgId);
+        } else {
+            $newP = patient_repo()->create([
+                'id' => $patientId !== '' ? $patientId : null,
+                'patient_no' => $patientId !== '' ? $patientId : null,
+                'organization_id' => $orgId,
+                'full_name' => $patientName,
+                'age' => $patientAge,
+                'gender' => $patientGender,
+                'phone' => $patientPhone,
+                'referring_doctor' => $doctor,
+            ]);
+            if (!empty($newP['id']) && $patientId === '') {
+                $patientId = $newP['id'];
+                db()->execute("UPDATE lab_entries SET patient_id = :pid WHERE lab_no = :lab_no AND organization_id = :org", [
+                    'pid' => $patientId,
+                    'lab_no' => $postLabNo,
+                    'org' => $entryOrgId,
+                ]);
             }
         }
 
@@ -90,26 +128,95 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
             'paid' => $paid,
             'discount' => $discount,
             'clinical_notes' => $notes,
-        ]);
+        ], $entryOrgId);
+
+        // If additional payment was collected on a later day via Edit Entry & Bill, log it in due_payments for today's closing/summary
+        if ($ok) {
+            $oldPaid = (float)($existingEntry['paid'] ?? 0);
+            $bookingDate = !empty($existingEntry['created_at']) ? date('Y-m-d', strtotime((string)$existingEntry['created_at'])) : date('Y-m-d');
+            if ($paid > $oldPaid && $bookingDate !== date('Y-m-d')) {
+                try {
+                    dues_repo();
+                    $diffPaid = $paid - $oldPaid;
+                    $prevDue = max(0.0, (float)$amount - $oldPaid);
+                    $remDue = max(0.0, (float)$amount - $paid);
+                    db()->execute(
+                        "INSERT INTO due_payments (id, organization_id, lab_no, patient_id, patient_name, amount_paid, previous_due, remaining_due, payment_mode, receipt_no, notes, collected_by, payment_date)
+                         VALUES (:id, :org_id, :lab_no, :pid, :pname, :amt, :prev, :rem, 'Cash', :rcp, 'Collected via Edit Entry & Bill', :by, :payment_date)",
+                        [
+                            'id' => 'PAY-' . date('ymd') . '-' . rand(1000, 9999),
+                            'org_id' => $orgId,
+                            'lab_no' => $postLabNo,
+                            'pid' => $patientId,
+                            'pname' => $patientName,
+                            'amt' => $diffPaid,
+                            'prev' => $prevDue,
+                            'rem' => $remDue,
+                            'rcp' => 'RCP-EDIT-' . rand(10000, 99999),
+                            'by' => current_user()['name'] ?? 'Staff',
+                            'payment_date' => date('Y-m-d H:i:s'),
+                        ]
+                    );
+                } catch (\Throwable $ignored) {}
+            }
+        }
+
+        // Sync imaging scans if attached to this visit
+        try {
+            db()->execute("UPDATE imaging_scans SET doctor = :doc, patient = :p WHERE lab_no = :lab_no AND organization_id = :org", [
+                'doc' => $doctor,
+                'p' => $patientName,
+                'lab_no' => $postLabNo,
+                'org' => $entryOrgId,
+            ]);
+        } catch (\Throwable $e) {}
 
         if ($ok) {
             // 3. Update patient name on results table & sync catalog tests
             try {
                 $db = db();
-                $db->execute("UPDATE results SET patient = :p WHERE lab_no = :lab_no", [
+                $db->execute("UPDATE results SET patient = :p WHERE lab_no = :lab_no AND organization_id = :org", [
                     'p' => $patientName,
                     'lab_no' => $postLabNo,
+                    'org' => $entryOrgId,
                 ]);
             } catch (\Throwable $e) {
                 // ignore
             }
 
+            $entryOrgId = (string)($existingEntry['organization_id'] ?? $orgId);
+            result_repo()->pruneRemovedTests($postLabNo, $newTests, $entryOrgId);
             result_repo()->ensureResultsInitialized(
                 $postLabNo,
                 $newTests,
                 $patientName,
-                $existingEntry['organization_id'] ?? $orgId
+                $entryOrgId
             );
+
+            // Prune imaging_scans rows whose study was removed from this visit
+            try {
+                $keptTestsLower = array_map(
+                    static fn (string $t): string => strtolower(trim($t)),
+                    split_tests_string($newTests, $entryOrgId)
+                );
+                $linkedScans = db()->fetchAll(
+                    "SELECT id, study FROM imaging_scans WHERE lab_no = :lab_no AND organization_id = :org",
+                    ['lab_no' => $postLabNo, 'org' => $entryOrgId]
+                );
+                foreach ($linkedScans as $ls) {
+                    $stLow = strtolower(trim((string)($ls['study'] ?? '')));
+                    $stillPresent = false;
+                    foreach ($keptTestsLower as $kt) {
+                        if ($kt !== '' && ($stLow === $kt || str_contains($stLow, $kt) || str_contains($kt, $stLow))) {
+                            $stillPresent = true;
+                            break;
+                        }
+                    }
+                    if (!$stillPresent) {
+                        db()->execute("DELETE FROM imaging_scans WHERE id = :id", ['id' => $ls['id']]);
+                    }
+                }
+            } catch (\Throwable $ignored) {}
 
             audit_log('UPDATE_ENTRY', 'lab_entries', $postLabNo, "Edited demographics & billing slip for {$patientName}");
 
@@ -141,6 +248,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
             $entry = lab_repo()->findByLabNo($postLabNo);
         } else {
             $message = flash_error('Could not update entry.');
+        }
         }
         }
     }
@@ -253,7 +361,16 @@ if (!$entry) {
 // -------------------------------------------------------------
 // Form to Edit Selected Entry
 // -------------------------------------------------------------
-$patient = patient_repo()->findById((string)($entry['patient_id'] ?? ''), $orgId) ?: [];
+$patient = patient_repo()->findById((string)($entry['patient_id'] ?? ''), $orgId);
+if (!$patient && !empty($entry['patient_name'])) {
+    $patient = db()->fetchOne("SELECT * FROM patients WHERE full_name = :p AND organization_id = :org LIMIT 1", [
+        'p' => $entry['patient_name'],
+        'org' => $orgId,
+    ]);
+}
+if (!$patient) {
+    $patient = [];
+}
 $mrNo = $patient['patient_no'] ?? ($entry['patient_id'] ?? '—');
 $patientName = (string)($entry['patient_name'] ?? ($patient['full_name'] ?? ''));
 $patientAge = (string)($patient['age'] ?? '');
@@ -300,12 +417,12 @@ if (isset($_GET['bill_unlocked'])) {
 $lockBannerHtml = '';
 if ($isBillLocked) {
     $adminActionHtml = $isAdmin
-        ? '<button type="submit" name="toggle_bill_lock" value="unlock" class="btn btn-secondary text-xs font-bold text-rose-800 bg-white border border-rose-300 hover:bg-rose-100 shadow-2xs py-2 px-3.5"><i class="fa-solid fa-lock-open mr-1.5 text-rose-600"></i> Unlock Bill (Admin)</button>'
+        ? '<form method="post" class="inline"><input type="hidden" name="lab_no" value="' . $labNoSafe . '"><button type="submit" name="toggle_bill_lock" value="unlock" class="btn btn-secondary text-xs font-bold text-rose-800 bg-white border border-rose-300 hover:bg-rose-100 shadow-2xs py-2 px-3.5"><i class="fa-solid fa-lock-open mr-1.5 text-rose-600"></i> Unlock Bill (Admin)</button></form>'
         : '<span class="inline-flex items-center gap-1.5 text-xs font-bold text-rose-800 bg-white px-3 py-2 rounded-xl border border-rose-200 shadow-2xs"><i class="fa-solid fa-shield-halved text-rose-600"></i> Locked (Admin Only)</span>';
 
     $lockSubtext = $isAdmin
-        ? 'Locked on ' . $billLockedAt . ' by <strong>' . $billLockedBy . '</strong>. You are logged in as Admin — you can edit values or unlock.'
-        : 'Locked on ' . $billLockedAt . ' by <strong>' . $billLockedBy . '</strong>. To prevent unauthorized tampering, employee edits are disabled. Only an Admin account can unlock.';
+        ? 'Locked on ' . $billLockedAt . ' by <strong>' . $billLockedBy . '</strong>. Patient name, tests, and payment fields are locked until you click <strong>Unlock Bill</strong>.'
+        : 'Locked on ' . $billLockedAt . ' by <strong>' . $billLockedBy . '</strong>. Patient name, tests, and payment cannot be changed while locked. Only an Admin account can unlock.';
 
     $lockBannerHtml = <<<HTML
     <div class="mb-4 p-3.5 bg-rose-50 border-2 border-rose-300 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-rose-900 shadow-xs">
@@ -315,7 +432,7 @@ if ($isBillLocked) {
             </span>
             <div>
                 <div class="text-sm font-extrabold text-rose-950 flex items-center gap-1.5">
-                    BILL LOCKED <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-rose-200 text-rose-900">Protected</span>
+                    BILL LOCKED <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-rose-200 text-rose-900">Payment &amp; Name Protected</span>
                 </div>
                 <div class="text-xs text-rose-800">{$lockSubtext}</div>
             </div>
@@ -338,8 +455,12 @@ $content = page_header(
 $content .= $message;
 $content .= $lockBannerHtml;
 
+$editFieldsetOpen = $isBillLocked ? '<fieldset disabled style="border:none;margin:0;padding:0;min-width:0;" class="space-y-4 opacity-85">' : '';
+$editFieldsetClose = $isBillLocked ? '</fieldset>' : '';
+
 $content .= '<form method="post" data-billing class="space-y-4">' .
-    '<input type="hidden" name="lab_no" value="' . $labNoSafe . '">';
+    '<input type="hidden" name="lab_no" value="' . $labNoSafe . '">' .
+    $editFieldsetOpen;
 
 $docSelectOpts = '<option value="">— Select from list or type below —</option>';
 foreach (mock('mock_doctors') as $d) {
@@ -397,20 +518,20 @@ $content .= card(
 $content .= '<div class="book-layout">';
 $content .= card(
     panel_head('Tests on this Visit', 'Tick or untick to add or remove tests on this patient visit.') .
-    '<div class="p-3 sm:p-4">' . catalog_picker('pathology', array_filter(array_map('trim', explode(',', (string)$currentTests)))) . '</div>',
+    '<div class="p-3 sm:p-4">' . catalog_picker('pathology', split_tests_string(normalize_tests_list((string)$currentTests, $orgId), $orgId)) . '</div>',
     'overflow-hidden'
 );
 
 $actionsHtml = '';
-if ($isBillLocked && !$isAdmin) {
-    $actionsHtml = '<button type="button" disabled class="btn btn-secondary w-full justify-center opacity-60 cursor-not-allowed bg-slate-100 text-slate-400 border-slate-200"><i class="fa-solid fa-lock mr-1.5"></i> Bill Locked (Admin Only)</button>'
+if ($isBillLocked) {
+    $actionsHtml = '<button type="button" disabled class="btn btn-secondary w-full justify-center opacity-60 cursor-not-allowed bg-slate-100 text-slate-400 border-slate-200"><i class="fa-solid fa-lock mr-1.5"></i> Bill Locked</button>'
         . '<a href="' . e($slipUrl) . '" target="_blank" class="btn btn-secondary w-full justify-center text-teal-800 bg-white border-teal-300 hover:bg-teal-50"><i class="fa-solid fa-receipt mr-1 text-teal-600"></i> Print Current Slip</a>';
 } else {
     $actionsHtml = '<button type="submit" name="submit_action" value="save" class="btn btn-primary w-full justify-center"><i class="fa-solid fa-floppy-disk mr-1"></i> Save Changes</button>'
         . '<button type="submit" name="submit_action" value="print_slip" class="btn btn-secondary w-full justify-center text-teal-800 bg-white border-teal-300 hover:bg-teal-50"><i class="fa-solid fa-receipt mr-1 text-teal-600"></i> Save &amp; Print Slip</button>'
         . '<button type="submit" name="submit_action" value="edit_report" class="btn btn-secondary w-full justify-center text-amber-800 bg-white border-amber-300 hover:bg-amber-50"><i class="fa-solid fa-file-pen mr-1 text-amber-600"></i> Save &amp; Edit Report</button>';
     if (!$isBillLocked) {
-        $actionsHtml .= '<button type="submit" name="toggle_bill_lock" value="lock" onclick="return confirm(\'Lock this bill? Once locked, only an Admin ID can unlock or modify it.\');" class="btn btn-secondary w-full justify-center text-amber-800 bg-amber-50 border-amber-300 hover:bg-amber-100 font-bold text-xs"><i class="fa-solid fa-lock mr-1.5 text-amber-600"></i> Lock Bill (Prevent Tampering)</button>';
+        $actionsHtml .= '<button type="submit" name="toggle_bill_lock" value="lock" onclick="return confirm(\'Lock this bill? Once locked, payment and patient name cannot be changed until unlocked by an Admin ID.\');" class="btn btn-secondary w-full justify-center text-amber-800 bg-amber-50 border-amber-300 hover:bg-amber-100 font-bold text-xs"><i class="fa-solid fa-lock mr-1.5 text-amber-600"></i> Lock Bill (Protect Payment &amp; Name)</button>';
     }
 }
 
@@ -421,6 +542,7 @@ $content .= '<div class="book-layout__side space-y-3">' .
         '<div class="px-4 pb-4">' .
         textarea_field('Visit Notes / Remarks', 'clinical', $entry['clinical_notes'] ?? '', 'Notes printed on administrative slip…', 3, true) .
         '</div>' .
+        $editFieldsetClose .
         '<div class="sticky-actions border-t border-slate-100 flex flex-col gap-2 p-3 bg-slate-50">' .
         $actionsHtml .
         '</div>'
