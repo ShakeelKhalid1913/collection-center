@@ -11,7 +11,7 @@ $patientId = trim((string)($_GET['id'] ?? $_GET['patient_no'] ?? ''));
 
 $patient = null;
 if ($patientId !== '') {
-    $patient = patient_repo()->findById($patientId);
+    $patient = patient_repo()->findById($patientId, $orgId);
 }
 
 // Fallback to first available patient if none selected

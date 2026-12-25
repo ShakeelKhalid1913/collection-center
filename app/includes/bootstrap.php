@@ -348,7 +348,9 @@ function mock(string $key): array
             $curUser = current_user();
             $orgId = $curUser['organization_id'] ?? 'ORG-001';
             return array_map(fn($p) => [
-                'id' => $p['id'] ?? $p['patient_no'],
+                'id' => !empty($p['patient_no']) ? $p['patient_no'] : ($p['id'] ?? ''),
+                'db_id' => $p['id'] ?? '',
+                'patient_no' => $p['patient_no'] ?? '',
                 'title' => $p['title'] ?? '',
                 'name' => $p['full_name'] ?? $p['name'] ?? '',
                 'relation' => $p['relation'] ?? 'Self',
@@ -968,6 +970,99 @@ function write_scope_org(?string $orgId = null): ?string
     return $sessionOrg !== '' ? $sessionOrg : null;
 }
 
+/**
+ * Stops one booking form from being saved twice (double click, slow page + second click, resubmit).
+ * Call before creating anything. A repeat of the same form waits for the first save to finish,
+ * then gets that booking back in 'lab_no'. 'busy' means the first save is still running.
+ *
+ * @return array{key: string, lab_no: string, busy: bool}
+ */
+function booking_guard_begin(array $post): array
+{
+    // Same form can be sent through different save buttons, so the button is not part of the identity.
+    unset($post['submit_action'], $post['redirect_to']);
+    // The prefilled lab number changes when the form is reloaded; it only matters for unnamed walk-ins.
+    if (trim((string)($post['patient_id'] ?? '')) !== '') {
+        unset($post['lab_no']);
+    }
+    ksort($post);
+    $user = current_user();
+    $key = sha1(json_encode([
+        $user['organization_id'] ?? 'ORG-001',
+        $user['id'] ?? '',
+        $post,
+    ], JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR));
+
+    db()->execute(
+        "CREATE TABLE IF NOT EXISTS booking_guards (
+            guard_key  CHAR(40) PRIMARY KEY,
+            entry_id   VARCHAR(64) NOT NULL,
+            created_at DATETIME NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+
+    $lock = db()->fetchOne("SELECT GET_LOCK(:k, 20) AS got", ['k' => 'booking_' . $key]);
+    if ($lock !== null && (string)($lock['got'] ?? '') === '0') {
+        return ['key' => $key, 'lab_no' => '', 'busy' => true];
+    }
+
+    $seen = db()->fetchOne("SELECT entry_id FROM booking_guards WHERE guard_key = :k", ['k' => $key]);
+    // Looked up live, so a booking that was deleted can be booked again.
+    $saved = $seen ? db()->fetchOne("SELECT lab_no FROM lab_entries WHERE id = :id", ['id' => $seen['entry_id']]) : null;
+
+    return ['key' => $key, 'lab_no' => (string)($saved['lab_no'] ?? ''), 'busy' => false];
+}
+
+/** Remember the booking a form created and let any waiting repeat of that form continue. */
+function booking_guard_end(array $guard, array $result): void
+{
+    if (!empty($result['success']) && !empty($result['id'])) {
+        db()->execute(
+            "REPLACE INTO booking_guards (guard_key, entry_id, created_at) VALUES (:k, :id, :at)",
+            ['k' => $guard['key'], 'id' => $result['id'], 'at' => date('Y-m-d H:i:s')]
+        );
+        db()->execute(
+            "DELETE FROM booking_guards WHERE created_at < :old",
+            ['old' => date('Y-m-d H:i:s', strtotime('-7 days'))]
+        );
+    }
+    db()->fetchOne("SELECT RELEASE_LOCK(:k) AS released", ['k' => 'booking_' . $guard['key']]);
+}
+
+const BOOKING_BUSY_MESSAGE = 'This booking is already being saved. Check the entries list before saving it again.';
+
+function resolve_patient_mr(string $rawPatientId, ?string $orgId = null): string
+{
+    $raw = trim($rawPatientId);
+    if ($raw === '' || $raw === '—') {
+        return $raw;
+    }
+    $org = ($orgId !== null && $orgId !== '') ? $orgId : current_org_id();
+    static $cache = [];
+    if (!isset($cache[$org])) {
+        $byNo = [];
+        $byId = [];
+        try {
+            $rows = db()->fetchAll(
+                "SELECT id, patient_no FROM patients WHERE organization_id = :org",
+                ['org' => $org]
+            );
+            foreach ($rows as $r) {
+                $id = trim((string)($r['id'] ?? ''));
+                $no = trim((string)($r['patient_no'] ?? ''));
+                if ($no !== '') {
+                    $byNo[$no] = $no;
+                    if ($id !== '') {
+                        $byId[$id] = $no;
+                    }
+                }
+            }
+        } catch (\Throwable $ignored) {}
+        $cache[$org] = ['by_no' => $byNo, 'by_id' => $byId];
+    }
+    return $cache[$org]['by_no'][$raw] ?? $cache[$org]['by_id'][$raw] ?? $raw;
+}
+
 function current_organization_name(): string
 {
     static $cache = [];
@@ -1004,12 +1099,12 @@ function format_date(?string $iso): string
 
 function flash_success(string $message): string
 {
-    return '<div class="alert-success" style="margin-bottom:1rem"><i class="fa-solid fa-circle-check"></i> ' . e($message) . '</div>';
+    return '<div class="alert-success no-print" style="margin-bottom:1rem"><i class="fa-solid fa-circle-check"></i> ' . e($message) . '</div>';
 }
 
 function flash_error(string $message): string
 {
-    return '<div class="alert-error" style="margin-bottom:1rem"><i class="fa-solid fa-circle-exclamation"></i> ' . e($message) . '</div>';
+    return '<div class="alert-error no-print" style="margin-bottom:1rem"><i class="fa-solid fa-circle-exclamation"></i> ' . e($message) . '</div>';
 }
 
 function nav_badge_counts(): array

@@ -90,7 +90,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
         }
 
         if ($p && !empty($p['id'])) {
-            patient_repo()->update((string)$p['id'], [
+            $pKey = trim((string)($p['patient_no'] ?? '')) !== '' ? (string)$p['patient_no'] : (string)$p['id'];
+            patient_repo()->update($pKey, [
                 'full_name' => $patientName,
                 'age' => $patientAge,
                 'gender' => $patientGender,
@@ -99,7 +100,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
             ], $orgId);
         } else {
             $newP = patient_repo()->create([
-                'id' => $patientId !== '' ? $patientId : null,
                 'patient_no' => $patientId !== '' ? $patientId : null,
                 'organization_id' => $orgId,
                 'full_name' => $patientName,
@@ -108,8 +108,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['lab_no'])) {
                 'phone' => $patientPhone,
                 'referring_doctor' => $doctor,
             ]);
-            if (!empty($newP['id']) && $patientId === '') {
-                $patientId = $newP['id'];
+            $resolvedMr = trim((string)($newP['patient_no'] ?? $newP['id'] ?? ''));
+            if ($resolvedMr !== '' && $patientId === '') {
+                $patientId = $resolvedMr;
                 db()->execute("UPDATE lab_entries SET patient_id = :pid WHERE lab_no = :lab_no AND organization_id = :org", [
                     'pid' => $patientId,
                     'lab_no' => $postLabNo,

@@ -59,26 +59,32 @@ try {
 } catch (\Throwable) {}
 
 // Query locked entries
-$whereClauses = ["organization_id = :org"];
+$whereClauses = ["le.organization_id = :org"];
 $params = ['org' => $orgId];
 
 if ($filter === 'bill') {
-    $whereClauses[] = "is_bill_locked = 1";
+    $whereClauses[] = "le.is_bill_locked = 1";
 } elseif ($filter === 'report') {
-    $whereClauses[] = "is_report_locked = 1";
+    $whereClauses[] = "le.is_report_locked = 1";
 } else {
-    $whereClauses[] = "(is_bill_locked = 1 OR is_report_locked = 1)";
+    $whereClauses[] = "(le.is_bill_locked = 1 OR le.is_report_locked = 1)";
 }
 
 if ($q !== '') {
-    $whereClauses[] = "(lab_no LIKE :q OR patient_name LIKE :q2 OR patient_id LIKE :q3 OR doctor LIKE :q4)";
+    $whereClauses[] = "(le.lab_no LIKE :q OR le.patient_name LIKE :q2 OR le.patient_id LIKE :q3 OR COALESCE(p_mr.patient_no, p_id.patient_no, '') LIKE :q4 OR le.doctor LIKE :q5)";
     $params['q'] = '%' . $q . '%';
     $params['q2'] = '%' . $q . '%';
     $params['q3'] = '%' . $q . '%';
     $params['q4'] = '%' . $q . '%';
+    $params['q5'] = '%' . $q . '%';
 }
 
-$sql = "SELECT * FROM lab_entries WHERE " . implode(' AND ', $whereClauses) . " ORDER BY created_at DESC LIMIT 150";
+$sql = "SELECT le.*, COALESCE(NULLIF(p_mr.patient_no, ''), NULLIF(p_id.patient_no, ''), le.patient_id) AS mr_no
+        FROM lab_entries le
+        LEFT JOIN patients p_mr ON p_mr.organization_id = le.organization_id AND p_mr.patient_no = le.patient_id
+        LEFT JOIN patients p_id ON p_mr.id IS NULL AND p_id.organization_id = le.organization_id AND le.patient_id REGEXP '^[0-9]+$' AND p_id.id = CAST(le.patient_id AS UNSIGNED)
+        WHERE " . implode(' AND ', $whereClauses) . "
+        ORDER BY le.created_at DESC LIMIT 150";
 $entries = [];
 try {
     $entries = db()->fetchAll($sql, $params);
@@ -246,7 +252,7 @@ ob_start();
                         <?php foreach ($entries as $e): 
                             $eLab = e((string)$e['lab_no']);
                             $ePatient = e((string)($e['patient_name'] ?? '—'));
-                            $eMr = e((string)($e['patient_id'] ?? '—'));
+                            $eMr = e((string)($e['mr_no'] ?? $e['patient_id'] ?? '—'));
                             $eTests = e(normalize_tests_list((string)($e['tests'] ?? '')));
                             $eAmount = number_format((float)($e['amount'] ?? 0));
                             $ePaid = number_format((float)($e['paid'] ?? 0));

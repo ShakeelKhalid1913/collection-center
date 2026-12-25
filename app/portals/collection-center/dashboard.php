@@ -109,7 +109,7 @@ ob_start();
                 </h3>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
                 <!-- 1. Book Tests -->
                 <a href="/portals/lab-entries/new.php" class="group flex items-center gap-3.5 p-4 rounded-2xl bg-[#86efac] text-slate-900 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 border border-green-400/40 min-h-[88px]">
                     <i class="fa-solid fa-flask-vial text-3xl text-slate-900 shrink-0 group-hover:scale-105 transition-transform"></i>
@@ -128,7 +128,16 @@ ob_start();
                     </div>
                 </a>
 
-                <!-- 3. Sample Tracking & Barcode -->
+                <!-- 3. Edit Entry & Bill -->
+                <a href="/portals/lab-entries/edit.php" class="group flex items-center gap-3.5 p-4 rounded-2xl bg-[#2dd4bf] text-slate-900 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 border border-teal-400/40 min-h-[88px]">
+                    <i class="fa-solid fa-user-pen text-3xl text-slate-900 shrink-0 group-hover:scale-105 transition-transform"></i>
+                    <div class="min-w-0">
+                        <div class="font-bold text-sm sm:text-base text-slate-900 leading-tight">Edit Entry &amp; Bill</div>
+                        <div class="text-xs text-slate-800/80 font-medium mt-1" dir="rtl" style="font-family: 'Noto Sans Arabic', 'Noto Nastaliq Urdu', Tahoma, sans-serif;">اینٹری، مریض اور بل میں ترمیم</div>
+                    </div>
+                </a>
+
+                <!-- 4. Sample Tracking & Barcode -->
                 <a href="/portals/sample-tracking.php" class="group flex items-center gap-3.5 p-4 rounded-2xl bg-[#60a5fa] text-slate-900 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 border border-blue-400/40 min-h-[88px]">
                     <i class="fa-solid fa-barcode text-3xl text-slate-900 shrink-0 group-hover:scale-105 transition-transform"></i>
                     <div class="min-w-0">

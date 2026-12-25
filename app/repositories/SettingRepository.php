@@ -82,7 +82,7 @@ class SettingRepository
                 if (!isset($row['hide_report_title_bar'])) {
                     $row['hide_report_title_bar'] = 0;
                 }
-                if (!isset($row['lab_no_prefix']) || $row['lab_no_prefix'] === '' || $row['lab_no_prefix'] === 'L-{YEAR}-') {
+                if (!isset($row['lab_no_prefix']) || $row['lab_no_prefix'] === '') {
                     $row['lab_no_prefix'] = 'L-';
                 }
                 $row['next_lab_seq'] = isset($row['next_lab_seq']) && $row['next_lab_seq'] !== null ? (int)$row['next_lab_seq'] : null;
@@ -159,7 +159,7 @@ class SettingRepository
                 if (!isset($row['hide_report_title_bar'])) {
                     $row['hide_report_title_bar'] = 0;
                 }
-                if (!isset($row['lab_no_prefix']) || $row['lab_no_prefix'] === '' || $row['lab_no_prefix'] === 'L-{YEAR}-') {
+                if (!isset($row['lab_no_prefix']) || $row['lab_no_prefix'] === '') {
                     $row['lab_no_prefix'] = 'L-';
                 }
                 $row['next_lab_seq'] = isset($row['next_lab_seq']) && $row['next_lab_seq'] !== null ? (int)$row['next_lab_seq'] : null;

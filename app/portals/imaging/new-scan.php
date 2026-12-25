@@ -25,11 +25,18 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
     $patientName = 'Walk-in Patient';
 
-    if ($patientId !== '') {
-        $p = patient_repo()->findById($patientId);
+    // Checked before the walk-in is registered, so a repeated form cannot create a second patient either
+    $guard = booking_guard_begin($_POST);
+    $isRepeat = $guard['busy'] || $guard['lab_no'] !== '';
+
+    if ($isRepeat) {
+        // Nothing to register: this form is already saved or being saved
+    } elseif ($patientId !== '') {
+        $p = patient_repo()->findById($patientId, $orgId);
         if ($p) {
             $patientName = format_patient_name((string)($p['title'] ?? ''), (string)($p['full_name'] ?? $p['name'] ?? $patientId));
-            $patientId = $p['patient_no'] ?? $p['id'] ?? $patientId;
+            $pNo = trim((string)($p['patient_no'] ?? ''));
+            $patientId = $pNo !== '' ? $pNo : (string)($p['id'] ?? $patientId);
         }
     } elseif ($walkinName !== '') {
         // Register walk-in as new patient record
@@ -66,7 +73,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $selectedTests[] = $customTest;
     }
 
-    if (empty($selectedTests)) {
+    if ($guard['busy']) {
+        $message = flash_error(BOOKING_BUSY_MESSAGE);
+    } elseif (empty($selectedTests)) {
         $message = flash_error('Please select at least one test or study to book.');
     } else {
         $testsString = implode(', ', array_unique($selectedTests));
@@ -92,7 +101,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
 
         // Create the unified lab_entries invoice (auto-syncs to imaging_scans and test_results)
-        $res = lab_repo()->create([
+        $res = $isRepeat ? ['success' => true, 'lab_no' => $guard['lab_no']] : lab_repo()->create([
             'patient_id' => $patientId ?: 'WALK-IN',
             'patient_name' => $patientName,
             'tests' => $testsString,
@@ -110,6 +119,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             'branch' => 'DC-MAIN',
             'branch_id' => current_user()['branch_id'] ?? 'BR-IMAGING',
         ]);
+        booking_guard_end($guard, $res);
 
         if ($res['success']) {
             $createdLabNo = $res['lab_no'];
@@ -388,8 +398,10 @@ HTML;
 $content = page_header('Radiology & Diagnostic Booking', 'Book Radiology studies (X-Ray, Ultrasound, ECG, Echo, CT, MRI) and Pathology tests.', $headerActions);
 $content .= $message;
 
+$formOpenedAt = date('Y-m-d H:i');
 $content .= <<<HTML
-<form method="post" id="unified-booking-form" class="space-y-6">
+<form method="post" id="unified-booking-form" data-submit-once class="space-y-6">
+    <input type="hidden" name="form_opened_at" value="{$formOpenedAt}">
 
     <!-- Top Grid: Patient & Referral Information -->
     <div class="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200/90 shadow-card">

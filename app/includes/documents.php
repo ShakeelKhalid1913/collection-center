@@ -372,6 +372,8 @@ function branding_settings(?string $orgId = null): array
         'show_single_test_headers' => !empty($set['show_single_test_headers']),
         'hide_pending_tests' => !isset($set['hide_pending_tests']) || !empty($set['hide_pending_tests']),
         'hide_report_title_bar' => !empty($set['hide_report_title_bar']),
+        'lab_no_prefix' => (string)($set['lab_no_prefix'] ?? 'L-'),
+        'next_lab_seq' => isset($set['next_lab_seq']) && $set['next_lab_seq'] !== null ? (int)$set['next_lab_seq'] : null,
     ];
 }
 
@@ -528,6 +530,8 @@ function save_branding_request(string $orgId): array
         'show_single_test_headers' => !empty($_POST['show_single_test_headers']),
         'hide_pending_tests' => !empty($_POST['hide_pending_tests']),
         'hide_report_title_bar' => !empty($_POST['hide_report_title_bar']),
+        'lab_no_prefix' => isset($_POST['lab_no_prefix']) ? trim((string)$_POST['lab_no_prefix']) : null,
+        'next_lab_seq' => (isset($_POST['next_lab_seq']) && trim((string)$_POST['next_lab_seq']) !== '') ? max(1, (int)$_POST['next_lab_seq']) : null,
     ], $orgId);
 
     if (!$ok) {
@@ -568,35 +572,56 @@ function branding_header_image_field(array $settings): string
         $layout = json_decode($layout, true);
     }
 
-    $canvasH = 150;
+    $canvasH = 110;
     if (isset($layout['canvas_h'])) {
-        $canvasH = max(150, min(350, (int)$layout['canvas_h']));
+        $canvasH = max(60, min(350, (int)$layout['canvas_h']));
     }
 
     $logoX = 15;
     $logoY = 10;
     $logoW = 240;
     $logoH = 70;
+    $logoXPct = null;
+    $logoWPct = null;
     if (!empty($layout['logo']) && is_array($layout['logo'])) {
         $logoX = max(0, min(700, (int)($layout['logo']['x'] ?? 15)));
         $logoY = max(0, min($canvasH - 20, (int)($layout['logo']['y'] ?? 10)));
         $logoW = max(60, min(760, (int)($layout['logo']['w'] ?? 240)));
-        $logoH = max(30, min($canvasH, (int)($layout['logo']['h'] ?? 70)));
+        $logoH = max(25, min($canvasH, (int)($layout['logo']['h'] ?? 70)));
+        if (isset($layout['logo']['x_pct'])) {
+            $logoXPct = max(0.0, min(95.0, (float)$layout['logo']['x_pct']));
+        }
+        if (isset($layout['logo']['w_pct'])) {
+            $logoWPct = max(8.0, min(100.0, (float)$layout['logo']['w_pct']));
+        }
     } elseif ($pos === 'center') {
         $logoX = 260;
     } elseif ($pos === 'right') {
         $logoX = 500;
     }
+    if ($logoXPct === null) {
+        $logoXPct = round(($logoX / 760) * 100, 2);
+    }
+    if ($logoWPct === null) {
+        $logoWPct = round(($logoW / 760) * 100, 2);
+    }
 
-    $qrX = 680;
-    $qrY = 10;
     $qrSize = 60;
+    $qrX = 685;
+    $qrY = 10;
+    $qrXPct = null;
     if (!empty($layout['qr']) && is_array($layout['qr'])) {
-        $qrX = max(0, min(700, (int)($layout['qr']['x'] ?? 680)));
-        $qrY = max(0, min($canvasH - 20, (int)($layout['qr']['y'] ?? 10)));
         $qrSize = max(35, min(140, (int)($layout['qr']['size'] ?? 60)));
+        $qrX = max(0, min(760 - $qrSize, (int)($layout['qr']['x'] ?? 685)));
+        $qrY = max(0, min(max(0, $canvasH - $qrSize), (int)($layout['qr']['y'] ?? 10)));
+        if (isset($layout['qr']['x_pct'])) {
+            $qrXPct = max(0.0, min(95.0, (float)$layout['qr']['x_pct']));
+        }
     } elseif ($pos === 'right') {
         $qrX = 20;
+    }
+    if ($qrXPct === null) {
+        $qrXPct = round(($qrX / 760) * 100, 2);
     }
 
     $initialData = [
@@ -606,14 +631,14 @@ function branding_header_image_field(array $settings): string
             'y' => $logoY,
             'w' => $logoW,
             'h' => $logoH,
-            'x_pct' => round(($logoX / 760) * 100, 2),
-            'w_pct' => round(($logoW / 760) * 100, 2),
+            'x_pct' => $logoXPct,
+            'w_pct' => $logoWPct,
         ],
         'qr' => [
             'x' => $qrX,
             'y' => $qrY,
             'size' => $qrSize,
-            'x_pct' => round(($qrX / 760) * 100, 2),
+            'x_pct' => $qrXPct,
         ],
     ];
     $layoutJson = htmlspecialchars((string)json_encode($initialData), ENT_QUOTES, 'UTF-8');
@@ -685,13 +710,13 @@ function branding_header_image_field(array $settings): string
 
         <!-- Interactive Drag & Drop Canvas -->
         <div id="header-builder-canvas" class="header-builder-canvas" style="height: {$canvasH}px;">
-            <div id="drag-item-logo" class="builder-item builder-item--logo" style="left: {$logoX}px; top: {$logoY}px; width: {$logoW}px; height: {$logoH}px;" title="Drag to move header logo">
+            <div id="drag-item-logo" class="builder-item builder-item--logo" data-x-pct="{$logoXPct}" data-w-pct="{$logoWPct}" style="left: {$logoXPct}%; top: {$logoY}px; width: {$logoWPct}%; height: {$logoH}px;" title="Drag to move header logo">
                 <span class="builder-badge">Logo</span>
                 {$logoInnerHtml}
                 <div class="builder-resize-handle" data-handle="se" title="Drag to resize">⤡</div>
             </div>
 
-            <div id="drag-item-qr" class="builder-item builder-item--qr" style="left: {$qrX}px; top: {$qrY}px; width: {$qrSize}px; height: {$qrSize}px;" title="Drag to move QR code">
+            <div id="drag-item-qr" class="builder-item builder-item--qr" data-x-pct="{$qrXPct}" style="left: {$qrXPct}%; top: {$qrY}px; width: {$qrSize}px; height: {$qrSize}px;" title="Drag to move QR code">
                 <span class="builder-badge builder-badge--qr">QR</span>
                 {$qrInnerHtml}
                 <div class="builder-resize-handle" data-handle="se" title="Drag to resize">⤡</div>
@@ -1236,11 +1261,12 @@ function render_standard_fixed_header(array $settings): string
     }
 
     if (is_array($layout) && (!empty($layout['logo']) || isset($layout['canvas_h']))) {
-        $canvasH = max(120, min(350, (int)($layout['canvas_h'] ?? 150)));
+        $canvasH = max(60, min(350, (int)($layout['canvas_h'] ?? 110)));
         $logoConf = $layout['logo'] ?? [];
         $logoXPct = isset($logoConf['x_pct']) ? (float)$logoConf['x_pct'] : round(((float)($logoConf['x'] ?? 15) / 760) * 100, 2);
         $logoY = max(0, (int)($logoConf['y'] ?? 10));
         $logoW = max(50, min(760, (int)($logoConf['w'] ?? 240)));
+        $logoWPct = isset($logoConf['w_pct']) ? max(8.0, min(100.0, (float)$logoConf['w_pct'])) : round(($logoW / 760) * 100, 2);
         $logoH = max(20, min(300, (int)($logoConf['h'] ?? 70)));
 
         $logoInner = $letterhead !== ''
@@ -1248,7 +1274,7 @@ function render_standard_fixed_header(array $settings): string
             : '<div class="lab-report__mark lab-report__mark--logo" style="width:100%;height:100%;display:flex;align-items:center;">' . $logoImg . '</div>';
 
         return '<div class="lab-report__top lab-report__top--custom" style="height:' . $canvasH . 'px;min-height:' . $canvasH . 'px;">'
-            . '<div class="lab-report__banner lab-report__banner--custom" style="left:' . $logoXPct . '%;top:' . $logoY . 'px;width:' . $logoW . 'px;height:' . $logoH . 'px;">'
+            . '<div class="lab-report__banner lab-report__banner--custom" style="left:' . $logoXPct . '%;top:' . $logoY . 'px;width:' . $logoWPct . '%;height:' . $logoH . 'px;">'
             . $logoInner
             . '</div>'
             . '</div>';
@@ -1269,7 +1295,7 @@ function render_standard_fixed_header(array $settings): string
         . '</div>';
 }
 
-function render_document_top_header_with_qr(array $settings, string $labNoRaw): string
+function render_document_top_header_with_qr(array $settings, string $labNoRaw, bool $compactForBill = false): string
 {
     $letterhead = render_letterhead_image($settings);
     $logoImg = brand_logo('brand-logo brand-logo--report');
@@ -1296,24 +1322,38 @@ function render_document_top_header_with_qr(array $settings, string $labNoRaw): 
     }
 
     if (is_array($layout) && (!empty($layout['logo']) || isset($layout['canvas_h']))) {
-        $canvasH = max(150, min(350, (int)($layout['canvas_h'] ?? 150)));
+        $canvasH = max(60, min(350, (int)($layout['canvas_h'] ?? 110)));
         $logoConf = $layout['logo'] ?? [];
         $logoXPct = isset($logoConf['x_pct']) ? (float)$logoConf['x_pct'] : round(((float)($logoConf['x'] ?? 15) / 760) * 100, 2);
         $logoY = max(0, (int)($logoConf['y'] ?? 10));
         $logoW = max(50, min(760, (int)($logoConf['w'] ?? 240)));
+        $logoWPct = isset($logoConf['w_pct']) ? max(8.0, min(100.0, (float)$logoConf['w_pct'])) : round(($logoW / 760) * 100, 2);
         $logoH = max(20, min(300, (int)($logoConf['h'] ?? 70)));
 
         $qrConf = $layout['qr'] ?? [];
-        $qrXPct = isset($qrConf['x_pct']) ? (float)$qrConf['x_pct'] : round(((float)($qrConf['x'] ?? 680) / 760) * 100, 2);
+        $qrXPct = isset($qrConf['x_pct']) ? (float)$qrConf['x_pct'] : round(((float)($qrConf['x'] ?? 685) / 760) * 100, 2);
         $qrY = max(0, (int)($qrConf['y'] ?? 10));
         $qrSize = max(35, min(200, (int)($qrConf['size'] ?? 56)));
+
+        if ($compactForBill) {
+            // Trim unused blank top & bottom canvas margin so 5.5-inch bill paper fits every line cleanly
+            $trimTop = min($logoY, $qrY);
+            if ($trimTop > 2) {
+                $logoY -= ($trimTop - 2);
+                $qrY -= ($trimTop - 2);
+            }
+            $contentBottom = max($logoY + $logoH, $qrY + $qrSize) + 4;
+            if ($contentBottom < $canvasH) {
+                $canvasH = max(56, $contentBottom);
+            }
+        }
 
         $logoInner = $letterhead !== ''
             ? $letterhead
             : '<div class="lab-report__mark lab-report__mark--logo" style="width:100%;height:100%;display:flex;align-items:center;">' . $logoImg . '</div>';
 
         return '<div class="lab-report__top lab-report__top--custom" style="height:' . $canvasH . 'px;min-height:' . $canvasH . 'px;">'
-            . '<div class="lab-report__banner lab-report__banner--custom" style="left:' . $logoXPct . '%;top:' . $logoY . 'px;width:' . $logoW . 'px;height:' . $logoH . 'px;">'
+            . '<div class="lab-report__banner lab-report__banner--custom" style="left:' . $logoXPct . '%;top:' . $logoY . 'px;width:' . $logoWPct . '%;height:' . $logoH . 'px;">'
             . $logoInner
             . '</div>'
             . '<div class="lab-report__qr lab-report__qr--custom" style="left:' . $qrXPct . '%;top:' . $qrY . 'px;width:' . $qrSize . 'px;height:' . $qrSize . 'px;">'
@@ -3201,7 +3241,7 @@ function receipt_line_items(array $entry, string $orgId = 'ORG-001'): array
 function render_receipt_document(array $settings, array $entry, array $patient): string
 {
     $billLabNo = trim((string)($entry['lab_no'] ?? ''));
-    $headerHtml = render_document_top_header_with_qr($settings, $billLabNo);
+    $headerHtml = render_document_top_header_with_qr($settings, $billLabNo, true);
     $footerHtml = render_branded_footer($settings, true);
     $orgId = (string)($settings['organization_id'] ?? current_user()['organization_id'] ?? 'ORG-001');
 
@@ -3281,7 +3321,7 @@ function render_receipt_document(array $settings, array $entry, array $patient):
 <style>
 .lab-bill {
     box-sizing: border-box !important;
-    padding: 0 2rem 1rem !important;
+    padding: 0.25rem 2rem 0.85rem !important;
 }
 .lab-bill .lab-bill__table,
 .lab-bill .lab-bill__table *,
@@ -3301,12 +3341,88 @@ function render_receipt_document(array $settings, array $entry, array $patient):
     font-size: {$bSize} !important;
     line-height: {$bLineHeight} !important;
 }
+.lab-bill__brand-footer {
+    margin-top: 0.9rem;
+    padding-top: 0.55rem;
+    border-top: 1px solid #e2e8f0;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+}
 @media print {
+    .lab-bill-container,
+    .print-stack {
+        margin-top: 0 !important;
+        padding-top: 0 !important;
+    }
     .lab-bill,
     .print-area.lab-bill {
         box-sizing: border-box !important;
-        padding: 0 12mm 6mm !important;
+        padding: 2mm 10mm 3mm !important;
+        margin: 0 !important;
         width: 100% !important;
+    }
+    .lab-bill .lab-report__top,
+    .lab-bill .lab-report__top--banner {
+        min-height: 0 !important;
+        margin: 0 0 2px 0 !important;
+        padding: 0 !important;
+    }
+    .lab-bill .lab-report__top--custom {
+        min-height: 0 !important;
+        margin: 0 0 2px 0 !important;
+        padding: 0 !important;
+    }
+    .lab-bill .lab-report__top--banner .lab-report__banner img,
+    .lab-bill .lab-report__top--banner .lab-letterhead-image__img {
+        max-height: 1.05in !important;
+    }
+    .lab-bill .lab-report__meta {
+        gap: 0.06rem 0.5rem !important;
+        padding: 0.14rem 0 !important;
+        margin: 0 0 0.25rem 0 !important;
+    }
+    .lab-bill .lab-report__cell {
+        padding: 0.02rem 0 !important;
+    }
+    .lab-bill .lab-report__lbl {
+        font-size: 0.64rem !important;
+        line-height: 1.12 !important;
+        margin-bottom: 0 !important;
+    }
+    .lab-bill .lab-report__val {
+        font-size: 0.78rem !important;
+        line-height: 1.18 !important;
+    }
+    .lab-bill .lab-bill__table {
+        margin-bottom: 0.35rem !important;
+    }
+    .lab-bill .lab-bill__table th {
+        padding: 0.26rem 0.45rem !important;
+        font-size: 0.66rem !important;
+    }
+    .lab-bill .lab-bill__table td {
+        padding: 0.2rem 0.45rem !important;
+        line-height: 1.22 !important;
+    }
+    .lab-bill .lab-bill__totals td {
+        padding: 0.1rem 0.15rem !important;
+        line-height: 1.2 !important;
+    }
+    .lab-bill .lab-bill__due td {
+        padding-top: 0.2rem !important;
+    }
+    .lab-bill .lab-bill__stamp {
+        width: 3.6rem !important;
+        height: 3.6rem !important;
+        font-size: 0.85rem !important;
+        left: -4.6rem !important;
+    }
+    .lab-bill .lab-bill__brand-footer {
+        margin-top: 0.45rem !important;
+        padding-top: 0.35rem !important;
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
     }
 }
 </style>
@@ -3343,12 +3459,12 @@ CSS;
             </div>
         </div>
 
-        <div class="lab-bill__brand-footer" style="margin-top: 1.5rem; padding-top: 0.75rem; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: flex-end;">
-            <div style="font-size: 0.8rem; color: #64748b;">
+        <div class="lab-bill__brand-footer">
+            <div style="font-size: 0.78rem; color: #64748b;">
                 {$footerHtml}
             </div>
             <div style="text-align: right; min-width: 140px;">
-                <div style="border-top: 1.5px solid #475569; padding-top: 0.25rem; font-size: 0.75rem; font-weight: 700; color: #334155; text-align: center;">Accounts / Cashier</div>
+                <div style="border-top: 1.5px solid #475569; padding-top: 0.2rem; font-size: 0.72rem; font-weight: 700; color: #334155; text-align: center;">Accounts / Cashier</div>
             </div>
         </div>
     </div>

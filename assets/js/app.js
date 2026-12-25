@@ -799,35 +799,70 @@
 
     if (!logoItem || !qrItem) return;
 
+    function hydratePixelsFromPct() {
+      const cW = canvas.clientWidth;
+      if (!cW) return;
+      const cH = parseInt(canvas.style.height, 10) || 110;
+
+      const logoXPctAttr = parseFloat(logoItem.dataset.xPct);
+      const logoWPctAttr = parseFloat(logoItem.dataset.wPct);
+      if (Number.isFinite(logoWPctAttr)) {
+        const wPx = Math.max(60, Math.min(cW, Math.round((logoWPctAttr / 100) * cW)));
+        logoItem.style.width = wPx + 'px';
+      }
+      if (Number.isFinite(logoXPctAttr)) {
+        const wPx = logoItem.offsetWidth || Math.round(parseFloat(logoItem.style.width) || 240);
+        const lPx = Math.max(0, Math.min(Math.max(0, cW - wPx), Math.round((logoXPctAttr / 100) * cW)));
+        logoItem.style.left = lPx + 'px';
+      }
+
+      const qrXPctAttr = parseFloat(qrItem.dataset.xPct);
+      if (Number.isFinite(qrXPctAttr)) {
+        const qSize = qrItem.offsetWidth || Math.round(parseFloat(qrItem.style.width) || 60);
+        const qLeft = Math.max(0, Math.min(Math.max(0, cW - qSize), Math.round((qrXPctAttr / 100) * cW)));
+        qrItem.style.left = qLeft + 'px';
+      }
+      const qrTop = Math.round(parseFloat(qrItem.style.top) || 0);
+      const qH = qrItem.offsetHeight || Math.round(parseFloat(qrItem.style.height) || 60);
+      if (qrTop + qH > cH) {
+        qrItem.style.top = Math.max(0, cH - qH) + 'px';
+      }
+    }
+
     function syncState() {
-      const cW = canvas.clientWidth || 760;
-      const cH = parseInt(canvas.style.height, 10) || 90;
+      const cW = canvas.clientWidth;
+      if (!cW) return;
+      const cH = parseInt(canvas.style.height, 10) || 110;
 
-      const logoX = Math.round(parseFloat(logoItem.style.left) || 0);
-      const logoY = Math.round(parseFloat(logoItem.style.top) || 0);
-      const logoW = Math.round(parseFloat(logoItem.style.width) || 240);
-      const logoH = Math.round(parseFloat(logoItem.style.height) || 70);
+      const logoX = Math.round(logoItem.offsetLeft || 0);
+      const logoY = Math.round(logoItem.offsetTop || 0);
+      const logoW = Math.round(logoItem.offsetWidth || parseFloat(logoItem.style.width) || 240);
+      const logoH = Math.round(logoItem.offsetHeight || parseFloat(logoItem.style.height) || 70);
 
-      const qrX = Math.round(parseFloat(qrItem.style.left) || 0);
-      const qrY = Math.round(parseFloat(qrItem.style.top) || 0);
-      const qrSize = Math.round(parseFloat(qrItem.style.width) || 60);
+      const qrX = Math.round(qrItem.offsetLeft || 0);
+      const qrY = Math.round(qrItem.offsetTop || 0);
+      const qrSize = Math.round(qrItem.offsetWidth || parseFloat(qrItem.style.width) || 60);
 
       const logoXPct = Number(((logoX / cW) * 100).toFixed(2));
       const logoWPct = Number(((logoW / cW) * 100).toFixed(2));
       const qrXPct = Number(((qrX / cW) * 100).toFixed(2));
 
+      logoItem.dataset.xPct = String(logoXPct);
+      logoItem.dataset.wPct = String(logoWPct);
+      qrItem.dataset.xPct = String(qrXPct);
+
       const data = {
         canvas_h: cH,
         logo: {
-          x: logoX,
+          x: Math.round((logoXPct / 100) * 760),
           y: logoY,
-          w: logoW,
+          w: Math.round((logoWPct / 100) * 760),
           h: logoH,
           x_pct: logoXPct,
           w_pct: logoWPct
         },
         qr: {
-          x: qrX,
+          x: Math.round((qrXPct / 100) * 760),
           y: qrY,
           size: qrSize,
           x_pct: qrXPct
@@ -839,9 +874,9 @@
       }
 
       if (posInput) {
-        if (logoX < cW * 0.3) {
+        if (logoXPct < 30) {
           posInput.value = 'left';
-        } else if (logoX > cW * 0.55) {
+        } else if (logoXPct > 55) {
           posInput.value = 'right';
         } else {
           posInput.value = 'center';
@@ -849,7 +884,7 @@
       }
 
       if (coordsStatus) {
-        coordsStatus.textContent = `Logo: (${logoX}, ${logoY}) ${logoW}×${logoH} | QR: (${qrX}, ${qrY}) ${qrSize}×${qrSize}`;
+        coordsStatus.textContent = `Logo: (${logoXPct}%, ${logoY}px) ${logoWPct}%×${logoH}px | QR: (${qrXPct}%, ${qrY}px) ${qrSize}×${qrSize}`;
       }
     }
 
@@ -1031,8 +1066,22 @@
       });
     }
 
-    // Initial sync
+    // Initial hydrate from saved percentage coordinates, then sync
+    hydratePixelsFromPct();
     syncState();
+
+    window.addEventListener('resize', () => {
+      hydratePixelsFromPct();
+    });
+
+    const parentForm = canvas.closest('form');
+    if (parentForm) {
+      parentForm.addEventListener('submit', () => {
+        if (canvas.clientWidth > 0) {
+          syncState();
+        }
+      });
+    }
   }
 
   function initFooterLayoutBuilder() {
@@ -1297,6 +1346,30 @@
     document.querySelectorAll('[data-criteria-builder]').forEach(bindBuilder);
   }
 
+  // A booking form is sent once; later clicks are ignored while the first save is running.
+  function initSubmitOnce() {
+    const release = (form) => {
+      delete form.dataset.submitting;
+      form.querySelectorAll('button[type="submit"]').forEach((b) => { b.style.opacity = ''; b.style.cursor = ''; });
+    };
+    document.addEventListener('submit', (e) => {
+      const form = e.target;
+      if (e.defaultPrevented || !form.matches('[data-submit-once]')) return;
+      if (form.dataset.submitting) {
+        e.preventDefault();
+        return;
+      }
+      // Buttons are dimmed, not disabled, so the clicked button's value is still sent.
+      form.dataset.submitting = '1';
+      form.querySelectorAll('button[type="submit"]').forEach((b) => { b.style.opacity = '0.5'; b.style.cursor = 'wait'; });
+      setTimeout(() => release(form), 30000);
+    });
+    window.addEventListener('pageshow', () => {
+      document.querySelectorAll('[data-submit-once]').forEach(release);
+    });
+  }
+
+  initSubmitOnce();
   initBilling();
   initCatalogSearch();
   initPdfDownload();

@@ -90,16 +90,39 @@ class PatientRepository
             }
         }
 
+        $isDigits = ($id !== '' && ctype_digit($id));
         if ($orgId !== null && $orgId !== '') {
+            if ($isDigits) {
+                return $this->db->fetchOne(
+                    "SELECT * FROM patients
+                     WHERE (patient_no = :patient_no OR id = :id_int)
+                       AND organization_id = :org_id
+                     ORDER BY (patient_no = :patient_no_prio) DESC
+                     LIMIT 1",
+                    ['id_int' => (int)$id, 'patient_no' => $id, 'patient_no_prio' => $id, 'org_id' => $orgId]
+                );
+            }
             return $this->db->fetchOne(
-                "SELECT * FROM patients WHERE (id = :id OR patient_no = :patient_no) AND organization_id = :org_id LIMIT 1",
-                ['id' => $id, 'patient_no' => $id, 'org_id' => $orgId]
+                "SELECT * FROM patients
+                 WHERE patient_no = :patient_no
+                   AND organization_id = :org_id
+                 LIMIT 1",
+                ['patient_no' => $id, 'org_id' => $orgId]
             );
         }
 
+        if ($isDigits) {
+            return $this->db->fetchOne(
+                "SELECT * FROM patients
+                 WHERE patient_no = :patient_no OR id = :id_int
+                 ORDER BY (patient_no = :patient_no_prio) DESC
+                 LIMIT 1",
+                ['id_int' => (int)$id, 'patient_no' => $id, 'patient_no_prio' => $id]
+            );
+        }
         return $this->db->fetchOne(
-            "SELECT * FROM patients WHERE id = :id OR patient_no = :patient_no LIMIT 1",
-            ['id' => $id, 'patient_no' => $id]
+            "SELECT * FROM patients WHERE patient_no = :patient_no LIMIT 1",
+            ['patient_no' => $id]
         );
     }
 
@@ -426,8 +449,13 @@ class PatientRepository
             return false;
         }
 
-        $where = "(id = :id OR patient_no = :patient_no_match)";
-        $params['patient_no_match'] = $id;
+        $targetPat = $this->findById($id, $orgId);
+        $pkId = $targetPat ? (string)$targetPat['id'] : $id;
+        $targetPatientNo = $targetPat ? trim((string)($targetPat['patient_no'] ?? '')) : '';
+
+        unset($params['id']);
+        $where = "id = :pk_id";
+        $params['pk_id'] = ctype_digit($pkId) ? (int)$pkId : $pkId;
         if ($orgId !== null && $orgId !== '') {
             $where .= " AND organization_id = :org_id";
             $params['org_id'] = $orgId;
@@ -438,23 +466,34 @@ class PatientRepository
 
         if ($ok && $doctor !== '') {
             try {
-                // Update doctor on all UNLOCKED lab orders belonging to this patient in the same org
-                $docSql = "UPDATE lab_entries SET doctor = :doc WHERE COALESCE(is_bill_locked, 0) = 0 AND (patient_id = :id OR patient_id IN (SELECT patient_no FROM patients WHERE id = :id))";
-                $docParams = ['doc' => $doctor, 'id' => $id];
-                if ($orgId !== null && $orgId !== '') {
-                    $docSql .= " AND organization_id = :org_id";
-                    $docParams['org_id'] = $orgId;
-                }
-                $this->db->execute($docSql, $docParams);
+                $matchIds = array_values(array_unique(array_filter([$pkId, $targetPatientNo], static fn($v) => $v !== '')));
+                if (!empty($matchIds)) {
+                    $phs = [];
+                    $docParams = ['doc' => $doctor];
+                    foreach ($matchIds as $i => $mid) {
+                        $k = 'pid_' . $i;
+                        $phs[] = ':' . $k;
+                        $docParams[$k] = $mid;
+                    }
+                    $inList = implode(', ', $phs);
+                    $orgClause = '';
+                    if ($orgId !== null && $orgId !== '') {
+                        $orgClause = ' AND organization_id = :org_id';
+                        $docParams['org_id'] = $orgId;
+                    }
 
-                // Update doctor on all imaging scans belonging to this patient in the same org
-                $scanSql = "UPDATE imaging_scans SET doctor = :doc WHERE (patient_id = :id OR patient_id IN (SELECT patient_no FROM patients WHERE id = :id))";
-                $scanParams = ['doc' => $doctor, 'id' => $id];
-                if ($orgId !== null && $orgId !== '') {
-                    $scanSql .= " AND organization_id = :org_id";
-                    $scanParams['org_id'] = $orgId;
+                    // Update doctor on all UNLOCKED lab orders belonging to this patient in the same org
+                    $this->db->execute(
+                        "UPDATE lab_entries SET doctor = :doc WHERE COALESCE(is_bill_locked, 0) = 0 AND patient_id IN ({$inList}){$orgClause}",
+                        $docParams
+                    );
+
+                    // Update doctor on all imaging scans belonging to this patient in the same org
+                    $this->db->execute(
+                        "UPDATE imaging_scans SET doctor = :doc WHERE patient_id IN ({$inList}){$orgClause}",
+                        $docParams
+                    );
                 }
-                $this->db->execute($scanSql, $scanParams);
             } catch (\Throwable $ignored) {}
         }
 

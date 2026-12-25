@@ -22,6 +22,7 @@ function portal_nav(string $portal, string $activeKey): string
             nav_group('Lab Entries', [
                 nav_item("{$base}/lab-entries/new.php", 'Book Tests', $activeKey, 'new-entry', null, 'fa-solid fa-flask-vial'),
                 nav_item("{$base}/lab-entries/pending.php", 'Pending', $activeKey, 'pending', $badges['cc_pending'] ?: null, 'fa-solid fa-clock'),
+                nav_item("{$base}/lab-entries/edit.php", 'Edit Entry & Bill', $activeKey, 'edit-entry', null, 'fa-solid fa-user-pen'),
                 nav_item("{$base}/sample-tracking.php", 'Sample Tracking & Barcode', $activeKey, 'sample-tracking', null, 'fa-solid fa-barcode'),
                 nav_item("{$base}/lab-entries/history.php", 'History', $activeKey, 'history', null, 'fa-solid fa-clock-rotate-left'),
             ]),

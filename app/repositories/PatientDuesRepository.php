@@ -56,8 +56,13 @@ class PatientDuesRepository
         $params = ['org_id' => $orgId];
 
         if ($search !== '') {
-            $where[] = "(e.lab_no LIKE :q OR e.patient_name LIKE :q OR e.patient_id LIKE :q OR p.phone LIKE :q)";
-            $params['q'] = '%' . $search . '%';
+            $where[] = "(e.lab_no LIKE :q1 OR e.patient_name LIKE :q2 OR e.patient_id LIKE :q3 OR COALESCE(p_mr.patient_no, p_id.patient_no, '') LIKE :q4 OR COALESCE(p_mr.phone, p_id.phone, '') LIKE :q5)";
+            $like = '%' . $search . '%';
+            $params['q1'] = $like;
+            $params['q2'] = $like;
+            $params['q3'] = $like;
+            $params['q4'] = $like;
+            $params['q5'] = $like;
         }
         if ($branch !== '') {
             $where[] = "e.branch = :branch";
@@ -66,9 +71,14 @@ class PatientDuesRepository
 
         $sql = "SELECT e.*, 
             (e.amount - COALESCE(e.paid, 0) - COALESCE(e.discount, 0)) AS balance_due,
-            p.phone, p.patient_no, p.title AS patient_title, p.gender, p.age
+            COALESCE(p_mr.phone, p_id.phone) AS phone,
+            COALESCE(NULLIF(p_mr.patient_no, ''), NULLIF(p_id.patient_no, ''), e.patient_id) AS patient_no,
+            COALESCE(p_mr.title, p_id.title) AS patient_title,
+            COALESCE(p_mr.gender, p_id.gender) AS gender,
+            COALESCE(p_mr.age, p_id.age) AS age
             FROM lab_entries e
-            LEFT JOIN patients p ON (e.patient_id = p.id OR e.patient_id = p.patient_no)
+            LEFT JOIN patients p_mr ON p_mr.organization_id = e.organization_id AND p_mr.patient_no = e.patient_id
+            LEFT JOIN patients p_id ON p_mr.id IS NULL AND p_id.organization_id = e.organization_id AND e.patient_id REGEXP '^[0-9]+$' AND p_id.id = CAST(e.patient_id AS UNSIGNED)
             WHERE " . implode(' AND ', $where) . "
             ORDER BY balance_due DESC, e.created_at DESC LIMIT 150";
 

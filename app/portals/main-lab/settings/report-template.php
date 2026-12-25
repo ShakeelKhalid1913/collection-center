@@ -133,8 +133,13 @@ $showSingleHeadersChecked = !empty($s['show_single_test_headers']) ? ' checked' 
 $hidePendingTestsChecked = (!isset($s['hide_pending_tests']) || !empty($s['hide_pending_tests'])) ? ' checked' : '';
 $sReportHeadingTitle = e((string)($s['report_heading_title'] ?? 'DIAGNOSTIC REPORT'));
 $hideReportTitleBarChecked = !empty($s['hide_report_title_bar']) ? ' checked' : '';
-$sLabNoPrefix = e((string)($s['lab_no_prefix'] ?? 'L-{YEAR}-'));
-$sNextLabSeq = isset($s['next_lab_seq']) && $s['next_lab_seq'] !== null ? (int)$s['next_lab_seq'] : 5055;
+$sLabNoPrefix = e((string)($s['lab_no_prefix'] ?? 'L-'));
+if (isset($s['next_lab_seq']) && $s['next_lab_seq'] !== null && (int)$s['next_lab_seq'] >= 1) {
+    $sNextLabSeq = (int)$s['next_lab_seq'];
+} else {
+    $peekLabNo = lab_repo()->generateNextLabNo($orgId, true);
+    $sNextLabSeq = preg_match('/(\d+)$/', $peekLabNo, $seqM) ? (int)$seqM[1] : 10001;
+}
 
 $currentReportParamSize = $s['report_param_size'] ?? '15px';
 $currentReportParamSizeNum = (float)str_replace('px', '', $currentReportParamSize);

@@ -85,7 +85,7 @@ foreach ($sourceEntries as $e) {
     $pName = (string)($e['patient_name'] ?? $e['patient'] ?? '—');
     $pPhone = (string)($e['phone'] ?? $e['patient_phone'] ?? '');
     $rawPatId = (string)($e['patient_id'] ?? '');
-    $pMr = $mrByPatientId[$rawPatId] ?? ($mrByPatientNo[$rawPatId] ?? $rawPatId);
+    $pMr = $mrByPatientNo[$rawPatId] ?? ($mrByPatientId[$rawPatId] ?? $rawPatId);
     $dateVal = $e['created_at'] ?? $e['date'] ?? null;
 
     if ($searchQ !== '') {

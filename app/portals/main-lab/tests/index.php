@@ -32,6 +32,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } else {
                 $refValPost = trim((string)($_POST['reference_value'] ?? ($_POST['range'] ?? '')));
                 $normValPost = trim((string)($_POST['normal_value'] ?? ''));
+                $postedOptions = $_POST['result_option'] ?? [];
+                if (!is_array($postedOptions)) {
+                    $postedOptions = [];
+                }
+                $savedOptions = encode_result_options($postedOptions);
+                $resultTypePost = (string)($_POST['result_type'] ?? 'Numeric');
+                if ($savedOptions !== '') {
+                    $resultTypePost = 'Options';
+                }
                 $testData = [
                     'code' => $code,
                     'name' => $name,
@@ -43,8 +52,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'normal_value' => $normValPost,
                     'reference_value' => $refValPost,
                     'methodology' => $_POST['methodology'] ?? '',
-                    'result_type' => $_POST['result_type'] ?? 'Numeric',
-                    'result_options' => trim((string)($_POST['result_options'] ?? '')),
+                    'result_type' => $resultTypePost,
+                    'result_options' => $savedOptions,
                     'report_template' => $_POST['report_template'] ?? 'default',
                     'organization_id' => $orgId,
                 ];
@@ -199,7 +208,39 @@ $valResultType = match ($rawResType) {
     'text' => 'Text',
     default => 'Numeric',
 };
-$valResultOptions = (string)($editingTest['result_options'] ?? '');
+$selectedResultOptions = saved_result_option_list((string)(($editingTest ?? [])['result_options'] ?? ''));
+if ($selectedResultOptions === [] && strtolower(trim((string)(($editingTest ?? [])['result_type'] ?? ''))) === 'options') {
+    $selectedResultOptions = saved_result_option_list((string)(($editingTest ?? [])['reference_value'] ?? ''));
+    if ($selectedResultOptions === []) {
+        $selectedResultOptions = saved_result_option_list((string)(($editingTest ?? [])['normal_range'] ?? ''));
+    }
+}
+$optionChoices = $selectedResultOptions;
+foreach (standard_result_option_keywords() as $keyword) {
+    $already = false;
+    foreach ($optionChoices as $choice) {
+        if (strcasecmp($choice, $keyword) === 0) {
+            $already = true;
+            break;
+        }
+    }
+    if (!$already) {
+        $optionChoices[] = $keyword;
+    }
+}
+$optionChecksHtml = '';
+foreach ($optionChoices as $choice) {
+    $checked = false;
+    foreach ($selectedResultOptions as $selected) {
+        if (strcasecmp($selected, $choice) === 0) {
+            $checked = true;
+            break;
+        }
+    }
+    $optionChecksHtml .= '<label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer">'
+        . '<input type="checkbox" name="result_option[]" value="' . e($choice) . '"' . ($checked ? ' checked' : '') . ' class="rounded border-slate-300">'
+        . '<span>' . e($choice) . '</span></label>';
+}
 
 $formHtml = <<<HTML
 <form method="post" class="grid gap-3 p-4 sm:grid-cols-3 sm:p-6 border-b border-slate-200">
@@ -223,7 +264,14 @@ $formHtml .= form_field('Unit (general)', 'unit', 'text', $valUnit, 'e.g. g/dl, 
 $formHtml .= '<div><div class="flex items-center justify-between"><label class="field-label">Normal Value <span class="text-xs text-slate-400 font-normal">(Double line)</span></label><button type="button" onclick="this.closest(\'div\').nextElementSibling.value=\'\'" class="text-[11px] font-semibold text-rose-600 hover:text-rose-800 cursor-pointer" title="Remove normal value">Clear</button></div><textarea name="normal_value" rows="2" class="field text-sm" placeholder="Leave blank if none (e.g. screening serology)" style="min-height: 48px; resize: vertical;">' . e($valNorm) . '</textarea></div>';
 $formHtml .= '<div><div class="flex items-center justify-between"><label class="field-label">Reference Range <span class="text-xs text-slate-400 font-normal">(Double line)</span></label><button type="button" onclick="this.closest(\'div\').nextElementSibling.value=\'\'" class="text-[11px] font-semibold text-rose-600 hover:text-rose-800 cursor-pointer" title="Remove reference range">Clear</button></div><textarea name="reference_value" rows="2" class="field text-sm" placeholder="Leave blank if none (e.g. screening serology)" style="min-height: 48px; resize: vertical;">' . e($valRef) . '</textarea></div>';
 $formHtml .= select_field('Result Type', 'result_type', $resultTypeOpts, $valResultType, true);
-$formHtml .= form_field('Dropdown Options', 'result_options', 'text', $valResultOptions, 'e.g. Positive|Negative or Reactive|Non-Reactive', true);
+$formHtml .= '<div class="sm:col-span-3">'
+    . '<label class="field-label">Dropdown Options</label>'
+    . '<p class="text-[11px] text-slate-500 mb-2">Tick the answers this test should show in result entry. Existing saved answers stay selected.</p>'
+    . '<div id="result-option-picker" class="flex flex-wrap gap-2">' . $optionChecksHtml . '</div>'
+    . '<div class="flex flex-wrap gap-2 mt-2">'
+    . '<input type="text" id="custom-result-option" class="field text-sm" style="max-width:220px" placeholder="Custom option, e.g. Equivocal">'
+    . '<button type="button" id="add-custom-result-option" class="btn btn-secondary text-xs font-semibold">Add custom option</button>'
+    . '</div></div>';
 
 $btnText = $isEdit ? 'Update Test' : 'Add Test';
 
@@ -400,6 +448,52 @@ $content .= card(
     $paginationHtml,
     'overflow-hidden'
 );
+
+$content .= <<<'HTML'
+<script>
+(function () {
+    var picker = document.getElementById('result-option-picker');
+    var input = document.getElementById('custom-result-option');
+    var btn = document.getElementById('add-custom-result-option');
+    if (!picker || !input || !btn) return;
+
+    function addCustom() {
+        var value = (input.value || '').trim();
+        if (!value) return;
+        var boxes = picker.querySelectorAll('input[name="result_option[]"]');
+        for (var i = 0; i < boxes.length; i++) {
+            if (boxes[i].value.toLowerCase() === value.toLowerCase()) {
+                boxes[i].checked = true;
+                input.value = '';
+                return;
+            }
+        }
+        var label = document.createElement('label');
+        label.className = 'inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer';
+        var box = document.createElement('input');
+        box.type = 'checkbox';
+        box.name = 'result_option[]';
+        box.value = value;
+        box.checked = true;
+        box.className = 'rounded border-slate-300';
+        var text = document.createElement('span');
+        text.textContent = value;
+        label.appendChild(box);
+        label.appendChild(text);
+        picker.appendChild(label);
+        input.value = '';
+    }
+
+    btn.addEventListener('click', addCustom);
+    input.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') {
+            ev.preventDefault();
+            addCustom();
+        }
+    });
+})();
+</script>
+HTML;
 
 render_page('Add Test', 'main-lab', 'tests', $content);
 

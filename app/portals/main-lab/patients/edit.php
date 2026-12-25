@@ -10,7 +10,8 @@ $message = '';
 $orgId = current_user()['organization_id'] ?? 'ORG-001';
 $patientId = trim((string)($_GET['id'] ?? $_GET['patient_no'] ?? $_POST['id'] ?? ''));
 $patient = $patientId !== '' ? patient_repo()->findById($patientId, $orgId) : null;
-$lockedBillLabNos = $patient ? patient_repo()->getLockedBillLabNos((string)$patient['id'], $orgId) : [];
+$patientKey = $patient ? (trim((string)($patient['patient_no'] ?? '')) !== '' ? (string)$patient['patient_no'] : (string)$patient['id']) : '';
+$lockedBillLabNos = $patient ? patient_repo()->getLockedBillLabNos($patientKey, $orgId) : [];
 $hasLockedBill = !empty($lockedBillLabNos);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $patient) {
@@ -48,10 +49,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $patient) {
             $updatePayload['title'] = $submittedTitle;
             $updatePayload['full_name'] = $fullName;
         }
-        $ok = patient_repo()->update((string)$patient['id'], $updatePayload, $orgId);
+        $ok = patient_repo()->update($patientKey, $updatePayload, $orgId);
 
         if ($ok) {
-            $patient = patient_repo()->findById((string)$patient['id'], $orgId);
+            $patient = patient_repo()->findById($patientKey, $orgId);
             $message = flash_success($hasLockedBill
                 ? 'Patient details updated (name remained locked due to Bill Lock on ' . e(implode(', ', $lockedBillLabNos)) . ').'
                 : 'Patient details and referring doctor updated successfully! Any associated reports and bills have been updated.');
@@ -98,7 +99,7 @@ if ($hasLockedBill) {
 }
 
 $form = '<form method="post">' .
-    '<input type="hidden" name="id" value="' . e($patIdStr) . '">' .
+    '<input type="hidden" name="id" value="' . e($patientKey) . '">' .
     card(
         panel_head('Edit patient details', 'MR No: ' . $mrNo) .
         $billLockNotice .

@@ -38,7 +38,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pNo = (string)($res['patient_no'] ?? '');
             $action = $_POST['submit_action'] ?? 'book_tests';
             if ($action === 'book_tests') {
-                header('Location: /portals/lab-entries/new.php?patient_id=' . urlencode($pid) . '&mr=' . urlencode($pNo) . '&from_register=1');
+                $targetMr = $pNo !== '' ? $pNo : $pid;
+                header('Location: /portals/lab-entries/new.php?patient_id=' . urlencode($targetMr) . '&mr=' . urlencode($targetMr) . '&from_register=1');
                 exit;
             } elseif ($action === 'register_next') {
                 header('Location: /portals/patients/register.php?registered=1&last_mr=' . urlencode($pNo ?: $pid));

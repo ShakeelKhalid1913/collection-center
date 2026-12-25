@@ -18,7 +18,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $p = patient_repo()->findById($patientId, current_user()['organization_id'] ?? 'ORG-001');
         if ($p) {
             $patientName = format_patient_name((string)($p['title'] ?? ''), (string)($p['full_name'] ?? $p['name'] ?? ''));
-            $patientId = (string)($p['id'] ?? $patientId);
+            $pNo = trim((string)($p['patient_no'] ?? ''));
+            $patientId = $pNo !== '' ? $pNo : (string)($p['id'] ?? $patientId);
         }
     }
 
@@ -59,6 +60,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $route = 'Laboratory — Pathology (HQ)';
     }
 
+    $guard = booking_guard_begin($_POST);
+    if ($guard['busy']) {
+        $res = ['success' => false, 'error' => BOOKING_BUSY_MESSAGE];
+    } elseif ($guard['lab_no'] !== '') {
+        $res = ['success' => true, 'lab_no' => $guard['lab_no'], 'duplicate' => true];
+    } else {
     $res = lab_repo()->create([
         'patient_id' => $patientId ?: 'WALK-IN',
         'patient_name' => $patientName,
@@ -81,11 +88,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         'branch_id' => current_user()['branch_id'] ?? 'BR-GULBERG',
         'organization_id' => current_user()['organization_id'] ?? 'ORG-001',
     ]);
+    booking_guard_end($guard, $res);
+    }
 
     if ($res['success']) {
         $labNo = $res['lab_no'];
         $testCount = !empty($catalog['selected']) ? count($catalog['selected']) : count(split_tests_string((string)$catalog['tests']));
-        audit_log('CREATE_ENTRY', 'lab_entries', $labNo, 'Booked ' . $testCount . ' tests for ' . $patientName);
+        if (empty($res['duplicate'])) {
+            audit_log('CREATE_ENTRY', 'lab_entries', $labNo, 'Booked ' . $testCount . ' tests for ' . $patientName);
+        }
         $action = $_POST['submit_action'] ?? 'done';
         $qLab = urlencode((string)$labNo);
         if ($action === 'barcode_label') {
@@ -103,12 +114,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$selectedPatientId = trim((string)($_GET['patient_id'] ?? $_GET['mr'] ?? ''));
+$selectedPatientId = trim((string)($_GET['mr'] ?? $_GET['patient_id'] ?? ''));
 $selectedPatient = null;
 if ($selectedPatientId !== '') {
     $selectedPatient = patient_repo()->findById($selectedPatientId, current_user()['organization_id'] ?? 'ORG-001');
     if ($selectedPatient) {
-        $selectedPatientId = (string)$selectedPatient['id'];
+        $spNo = trim((string)($selectedPatient['patient_no'] ?? ''));
+        $selectedPatientId = $spNo !== '' ? $spNo : (string)$selectedPatient['id'];
     }
 }
 
@@ -119,29 +131,31 @@ if (empty($allPatients)) {
 }
 $patientMetaMap = [];
 foreach ($allPatients as $p) {
-    $pid = (string)$p['id'];
-    $mr = (string)($p['patient_no'] ?? $p['id']);
+    $mr = trim((string)($p['patient_no'] ?? ''));
+    $pid = $mr !== '' ? $mr : (string)$p['id'];
     $pFull = format_patient_name((string)($p['title'] ?? ''), (string)($p['full_name'] ?? $p['name'] ?? ''));
     $phone = (string)($p['phone'] ?? '');
-    $patientOpts[$pid] = $mr . ' · ' . $pFull . ($phone !== '' ? ' · ' . $phone : '');
+    $patientOpts[$pid] = $pid . ' · ' . $pFull . ($phone !== '' ? ' · ' . $phone : '');
     $patientMetaMap[$pid] = [
-        'mr' => $mr,
+        'mr' => $pid,
         'name' => $pFull,
         'doctor' => (string)($p['referring_doctor'] ?? $p['emergency_name'] ?? ''),
     ];
 }
 
-if ($selectedPatient && !isset($patientOpts[(string)$selectedPatient['id']])) {
-    $spId = (string)$selectedPatient['id'];
-    $spMr = (string)($selectedPatient['patient_no'] ?? $spId);
-    $spFull = format_patient_name((string)($selectedPatient['title'] ?? ''), (string)($selectedPatient['full_name'] ?? $selectedPatient['name'] ?? ''));
-    $spPhone = (string)($selectedPatient['phone'] ?? '');
-    $patientOpts[$spId] = $spMr . ' · ' . $spFull . ($spPhone !== '' ? ' · ' . $spPhone : '');
-    $patientMetaMap[$spId] = [
-        'mr' => $spMr,
-        'name' => $spFull,
-        'doctor' => (string)($selectedPatient['referring_doctor'] ?? $selectedPatient['emergency_name'] ?? ''),
-    ];
+if ($selectedPatient) {
+    $spMr = trim((string)($selectedPatient['patient_no'] ?? ''));
+    $spKey = $spMr !== '' ? $spMr : (string)$selectedPatient['id'];
+    if (!isset($patientOpts[$spKey])) {
+        $spFull = format_patient_name((string)($selectedPatient['title'] ?? ''), (string)($selectedPatient['full_name'] ?? $selectedPatient['name'] ?? ''));
+        $spPhone = (string)($selectedPatient['phone'] ?? '');
+        $patientOpts[$spKey] = $spKey . ' · ' . $spFull . ($spPhone !== '' ? ' · ' . $spPhone : '');
+        $patientMetaMap[$spKey] = [
+            'mr' => $spKey,
+            'name' => $spFull,
+            'doctor' => (string)($selectedPatient['referring_doctor'] ?? $selectedPatient['emergency_name'] ?? ''),
+        ];
+    }
 }
 
 $doctorOpts = ['' => '— Referring doctor —'];
@@ -184,7 +198,7 @@ $content .= page_header(
 );
 
 $content .= $message;
-$content .= '<form method="post" data-billing class="space-y-4">';
+$content .= '<form method="post" data-billing data-submit-once class="space-y-4">';
 
 $b2bClients = b2b_repo()->getActiveClients(current_user()['organization_id'] ?? 'ORG-001');
 $b2bClientOptions = '<option value="">— Select Partner Lab —</option>';

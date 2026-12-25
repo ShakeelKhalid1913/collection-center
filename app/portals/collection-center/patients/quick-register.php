@@ -15,6 +15,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $message = flash_error('Patient full name is required.');
     } elseif (trim((string)($catalog['tests'] ?? '')) === '') {
         $message = flash_error('Please select at least one test before saving.');
+    } elseif (($guard = booking_guard_begin($_POST))['busy']) {
+        $message = flash_error(BOOKING_BUSY_MESSAGE);
+    } elseif ($guard['lab_no'] !== '') {
+        header('Location: /portals/entry-done.php?lab_no=' . urlencode($guard['lab_no']));
+        exit;
     } else {
         $typedDoc = trim($_POST['doctor'] ?? '');
         $selectedDoc = resolve_doctor_name($_POST['doctor_id'] ?? '');
@@ -59,7 +64,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $message = flash_error('Could not save patient.');
         } else {
             $labRes = lab_repo()->create([
-                'patient_id' => $patientRes['id'],
+                'patient_id' => !empty($patientRes['patient_no']) ? $patientRes['patient_no'] : $patientRes['id'],
                 'patient_name' => $fullName,
                 'tests' => $catalog['selected'] ?? $catalog['tests'],
                 'doctor' => $doctor,
@@ -77,6 +82,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'organization_id' => current_user()['organization_id'] ?? 'ORG-001',
             ]);
 
+            booking_guard_end($guard, $labRes);
             if ($labRes['success']) {
                 header('Location: /portals/entry-done.php?lab_no=' . urlencode($labRes['lab_no']));
                 exit;
@@ -173,7 +179,7 @@ $content = page_header(
 );
 
 $content .= $message;
-$content .= '<form method="post"><div class="grid gap-5 xl:grid-cols-3">';
+$content .= '<form method="post" data-submit-once><div class="grid gap-5 xl:grid-cols-3">';
 $content .= '<div class="xl:col-span-2 space-y-5">' . $patientBlock . $routingBlock . $catalogBlock . '</div>';
 $content .= '<div class="space-y-5 xl:sticky xl:top-20 xl:self-start">' . $billingBlock . '</div>';
 $content .= '</div></form>';

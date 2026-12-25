@@ -281,14 +281,9 @@ class DoctorShareRepository
         $shareMap = $this->getShareMap($orgId);
 
         $sql = 'SELECT le.doctor, le.tests, le.amount, le.discount,
-                       GREATEST(COALESCE(le.paid, 0), COALESCE(dp.dp_paid, 0)) AS paid,
+                       COALESCE(le.paid, 0) AS paid,
                        \'laboratory\' AS source_dept
                 FROM lab_entries le
-                LEFT JOIN (
-                    SELECT lab_no, organization_id, SUM(amount_paid) AS dp_paid
-                    FROM due_payments
-                    GROUP BY lab_no, organization_id
-                ) dp ON dp.lab_no = le.lab_no AND dp.organization_id = le.organization_id
                 WHERE le.organization_id = :org';
         $params = ['org' => $orgId];
         if ($dateFrom) {
@@ -396,14 +391,9 @@ class DoctorShareRepository
         $shareMap = $this->getShareMap($orgId);
 
         $sql = 'SELECT le.id, le.lab_no, le.patient_id, le.patient_name, le.tests, le.amount,
-                       GREATEST(COALESCE(le.paid, 0), COALESCE(dp.dp_paid, 0)) AS paid,
+                       COALESCE(le.paid, 0) AS paid,
                        le.discount, le.created_at, \'laboratory\' AS source_dept
                 FROM lab_entries le
-                LEFT JOIN (
-                    SELECT lab_no, organization_id, SUM(amount_paid) AS dp_paid
-                    FROM due_payments
-                    GROUP BY lab_no, organization_id
-                ) dp ON dp.lab_no = le.lab_no AND dp.organization_id = le.organization_id
                 WHERE le.organization_id = :org AND LOWER(TRIM(le.doctor)) = LOWER(TRIM(:doc))';
         $params = ['org' => $orgId, 'doc' => $doctor];
         if ($dateFrom) {

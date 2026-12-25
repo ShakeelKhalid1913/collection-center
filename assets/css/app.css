@@ -3448,7 +3448,7 @@ textarea.field {
   }
 
   .lab-report__top--custom {
-    min-height: 100px !important;
+    min-height: 0 !important;
   }
 
   .lab-report {
@@ -3722,7 +3722,7 @@ textarea.field {
   position: relative !important;
   display: block !important;
   overflow: hidden;
-  min-height: 150px !important;
+  min-height: 0 !important;
 }
 
 .lab-report__banner--custom {
@@ -3730,6 +3730,7 @@ textarea.field {
   display: block !important;
   margin: 0 !important;
   padding: 0 !important;
+  z-index: 1;
 }
 
 .lab-report__banner--custom .lab-letterhead-image,
@@ -3747,6 +3748,8 @@ textarea.field {
   margin: 0 !important;
   padding: 2px !important;
   background: #fff !important;
+  box-sizing: border-box !important;
+  z-index: 2;
 }
 
 .lab-report__qr--custom img {
@@ -3761,7 +3764,7 @@ textarea.field {
     position: relative !important;
     display: block !important;
     overflow: hidden !important;
-    min-height: 150px !important;
+    min-height: 0 !important;
   }
 
   .lab-report__banner--custom {
@@ -3769,6 +3772,7 @@ textarea.field {
     display: block !important;
     margin: 0 !important;
     padding: 0 !important;
+    z-index: 1 !important;
   }
 
   .lab-report__banner--custom .lab-letterhead-image,
@@ -3786,6 +3790,8 @@ textarea.field {
     margin: 0 !important;
     padding: 2px !important;
     background: #fff !important;
+    box-sizing: border-box !important;
+    z-index: 2 !important;
   }
 
   .lab-report__qr--custom img {

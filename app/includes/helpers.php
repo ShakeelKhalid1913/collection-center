@@ -163,7 +163,7 @@ function page_header(string $title, string $subtitle = '', ?string $actionHtml =
     $action = $actionHtml ? '<div class="flex shrink-0 flex-wrap items-center gap-2">' . $actionHtml . '</div>' : '';
     $subHtml = $subtitle !== '' ? '<p class="text-xs text-slate-500 font-medium mt-0.5">' . $subtitle . '</p>' : '';
     return <<<HTML
-    <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pb-3 border-b border-slate-200">
+    <div class="no-print mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pb-3 border-b border-slate-200">
         <div>
             <h1 class="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">{$title}</h1>
             {$subHtml}
@@ -260,7 +260,10 @@ function parse_result_options(?string $raw): ?array
         return ['S', 'I', 'R'];
     }
 
-    $parts = preg_split('/\s*[|\/,]\s*/', $raw) ?: [];
+    // Saved picker values use | so a custom answer may itself contain / or ,
+    $parts = str_contains($raw, '|')
+        ? (preg_split('/\s*\|\s*/', $raw) ?: [])
+        : (preg_split('/\s*[\/,]\s*/', $raw) ?: []);
     $parts = array_values(array_filter(array_map('trim', $parts), static fn($p) => $p !== ''));
     if (count($parts) < 2) {
         return null;
@@ -277,6 +280,83 @@ function parse_result_options(?string $raw): ?array
     }
 
     return $parts;
+}
+
+/**
+ * Standard answers offered by the test dropdown picker.
+ *
+ * @return list<string>
+ */
+function standard_result_option_keywords(): array
+{
+    return [
+        'Positive',
+        'Negative',
+        'Reactive',
+        'Non-Reactive',
+        'Non Reactive',
+        'Detected',
+        'Not Detected',
+        'Nil',
+        'Present',
+        'Absent',
+        'Trace',
+        'Equivocal',
+        'Borderline',
+        'Normal',
+        'Abnormal',
+    ];
+}
+
+/**
+ * Options already stored for a test, in their saved order and wording.
+ *
+ * @return list<string>
+ */
+function saved_result_option_list(?string $raw): array
+{
+    $parsed = parse_result_options($raw);
+    if ($parsed !== null) {
+        return $parsed;
+    }
+
+    $raw = trim((string)$raw);
+    if ($raw === '' || $raw === '—') {
+        return [];
+    }
+    if (preg_match('/^Options:\s*(.+)$/i', $raw, $m)) {
+        $raw = trim($m[1]);
+    }
+    $parts = str_contains($raw, '|')
+        ? (preg_split('/\s*\|\s*/', $raw) ?: [])
+        : (preg_split('/\s*,\s*/', $raw) ?: []);
+    $parts = array_values(array_filter(array_map('trim', $parts), static fn($p) => $p !== '' && $p !== '—'));
+    return count($parts) >= 1 ? $parts : [];
+}
+
+/**
+ * @param list<string> $options
+ */
+function encode_result_options(array $options): string
+{
+    $clean = [];
+    foreach ($options as $opt) {
+        $opt = trim((string)$opt);
+        if ($opt === '') {
+            continue;
+        }
+        $exists = false;
+        foreach ($clean as $kept) {
+            if (strcasecmp($kept, $opt) === 0) {
+                $exists = true;
+                break;
+            }
+        }
+        if (!$exists) {
+            $clean[] = $opt;
+        }
+    }
+    return implode('|', $clean);
 }
 
 /**

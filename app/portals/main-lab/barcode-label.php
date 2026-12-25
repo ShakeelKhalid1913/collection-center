@@ -21,7 +21,7 @@ if (!$entry) {
 }
 
 $patientName = (string)($entry['patient_name'] ?? '—');
-$patientId = (string)($entry['patient_id'] ?? '—');
+$patientId = resolve_patient_mr((string)($entry['patient_id'] ?? '—'), (string)($entry['organization_id'] ?? current_org_id()));
 $tests = (string)($entry['tests'] ?? '—');
 $created = date('d-M-Y H:i', strtotime((string)($entry['created_at'] ?? 'now')));
 $barcodeSvg = generate_barcode_svg($labNo, 40, 2);

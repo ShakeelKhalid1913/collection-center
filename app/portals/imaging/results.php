@@ -283,7 +283,7 @@ HTML;
         form_field('Or Custom Doctor Name (Switch Doctor)', 'rad_custom', 'text', null, 'Type any doctor name to switch', true) .
         '</div>' .
         '<div class="grid gap-4 sm:grid-cols-3">' .
-        '<div><label class="field-label">Patient</label><p class="text-xs text-slate-800 font-bold bg-slate-50 p-2.5 rounded-lg border border-slate-200 m-0">' . e($scan['patient']) . ' (' . e($scan['patient_id'] ?: 'Walk-in') . ')</p></div>' .
+        '<div><label class="field-label">Patient</label><p class="text-xs text-slate-800 font-bold bg-slate-50 p-2.5 rounded-lg border border-slate-200 m-0">' . e($scan['patient']) . ' (' . e(!empty($scan['patient_id']) ? resolve_patient_mr((string)$scan['patient_id'], $orgId) : 'Walk-in') . ')</p></div>' .
         '<div><label class="field-label">Examination Study</label><p class="text-xs text-slate-800 font-bold bg-slate-50 p-2.5 rounded-lg border border-slate-200 m-0">' . e($scan['study']) . '</p></div>' .
         '<div><label class="field-label">Clinical Indication / History</label><p class="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-200 m-0">' . e($scan['clinical_notes'] ?: 'Routine diagnostic evaluation.') . '</p></div>' .
         '</div>' .

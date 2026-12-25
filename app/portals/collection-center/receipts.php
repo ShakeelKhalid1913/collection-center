@@ -95,10 +95,11 @@ if ($q !== '' && $labNo === '') {
     $seen = [];
     foreach (patient_repo()->search($q, $orgId) as $p) {
         $pid = (string)($p['patient_no'] ?? $p['id'] ?? '');
-        $visits = lab_repo()->getByPatientId((string)($p['id'] ?? ''));
-        if ($visits === [] && $pid !== '') {
-            $visits = lab_repo()->getByPatientId($pid);
-        }
+        $visits = lab_repo()->getByPatientId(
+            (string)($p['patient_no'] ?? ''),
+            (string)($p['id'] ?? ''),
+            $orgId
+        );
         foreach ($visits as $ae) {
             $ln = (string)($ae['lab_no'] ?? '');
             if ($ln === '' || isset($seen[$ln])) {
@@ -445,7 +446,7 @@ HTML;
 
     $billPdfFilename = build_report_pdf_filename($patient, $entry, $currentLab);
     $content .= report_actions($patient['phone'] ?? '', $reportUrl, $billPdfFilename);
-    $content .= '<div class="mt-4 print-stack" data-print-stack>' . render_receipt_document($settings, $entry, $patient) . '</div>';
+    $content .= '<div class="lab-bill-container mt-4 print-stack" data-print-stack>' . render_receipt_document($settings, $entry, $patient) . '</div>';
 } elseif ($q === '') {
     $content .= card('<p class="p-6 text-slate-600">Search by patient name, phone, MR No, or Lab No to open their bill.</p>');
 }

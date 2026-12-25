@@ -14,7 +14,7 @@ $allPatients = patient_repo()->getAll($orgId);
 
 $selectedPatient = null;
 if ($patientId !== '') {
-    $selectedPatient = patient_repo()->findById($patientId);
+    $selectedPatient = patient_repo()->findById($patientId, $orgId);
 }
 
 // Fallback to first patient if none specified
@@ -37,11 +37,12 @@ $phone = $selectedPatient['phone'] ?? '—';
 $ageGender = trim(($selectedPatient['age'] ?? '—') . ' yrs / ' . ($selectedPatient['gender'] ?? '—'), ' /');
 
 if ($selectedPatient) {
-    // Fetch real lab entries for this patient
-    $entries = lab_repo()->getByPatientId((string)$selectedPatient['id']);
-    if (empty($entries) && !empty($selectedPatient['patient_no'])) {
-        $entries = lab_repo()->getByPatientId((string)$selectedPatient['patient_no']);
-    }
+    // Fetch real lab entries for this patient (matching both patient_no and legacy internal id)
+    $entries = lab_repo()->getByPatientId(
+        (string)($selectedPatient['patient_no'] ?? ''),
+        (string)($selectedPatient['id'] ?? ''),
+        $orgId
+    );
 
     foreach ($entries as $e) {
         $labQ = urlencode($e['lab_no']);

@@ -115,17 +115,20 @@ $labAddress = $settings['address'] ?? '';
 dues_repo();
 
 // 1. Lab Entries (paid_at_booking excludes later due_payments so recoveries count on their collection date)
-$sqlLab = "SELECT 'Laboratory' AS default_dept, le.id, le.lab_no AS ref_no, le.patient_id, le.patient_name,
+$sqlLab = "SELECT 'Laboratory' AS default_dept, le.id, le.lab_no AS ref_no,
+                  COALESCE(NULLIF(p_mr.patient_no, ''), NULLIF(p_id.patient_no, ''), le.patient_id) AS patient_id,
+                  le.patient_name,
                   le.tests AS study_title, le.amount,
-                  GREATEST(0, le.paid - COALESCE((SELECT SUM(dp.amount_paid) FROM due_payments dp WHERE dp.lab_no = le.lab_no AND dp.organization_id = le.organization_id), 0)) AS paid,
+                  GREATEST(0, le.paid - COALESCE((SELECT SUM(dp.amount_paid) FROM due_payments dp WHERE dp.lab_no = le.lab_no AND dp.organization_id = le.organization_id AND (dp.patient_id = le.patient_id OR LOWER(TRIM(dp.patient_name)) = LOWER(TRIM(le.patient_name)))), 0)) AS paid,
                   le.discount,
                   le.status, le.created_at, le.created_by, le.doctor, le.branch, le.branch_id,
                   COALESCE(le.modality, 'Laboratory') AS dept,
-                  COALESCE(p.phone, '—') AS patient_phone,
-                  COALESCE(p.age, '—') AS patient_age,
-                  COALESCE(p.gender, '—') AS patient_gender
+                  COALESCE(p_mr.phone, p_id.phone, '—') AS patient_phone,
+                  COALESCE(p_mr.age, p_id.age, '—') AS patient_age,
+                  COALESCE(p_mr.gender, p_id.gender, '—') AS patient_gender
            FROM lab_entries le
-           LEFT JOIN patients p ON p.organization_id = le.organization_id AND (p.id = le.patient_id OR p.patient_no = le.patient_id)
+           LEFT JOIN patients p_mr ON p_mr.organization_id = le.organization_id AND p_mr.patient_no = le.patient_id
+           LEFT JOIN patients p_id ON p_mr.id IS NULL AND p_id.organization_id = le.organization_id AND le.patient_id REGEXP '^[0-9]+$' AND p_id.id = CAST(le.patient_id AS UNSIGNED)
            WHERE le.organization_id = :org AND DATE(le.created_at) BETWEEN :dt_from AND :dt_to";
 $paramsLab = [':org' => $orgId, ':dt_from' => $dateFrom, ':dt_to' => $dateTo];
 
@@ -140,18 +143,21 @@ if ($userFilter !== '') {
 $rawLab = db()->fetchAll($sqlLab, $paramsLab);
 
 // 2. Imaging & Modality Scans (USG, X-Ray, Echo, ECG, CT, MRI)
-$sqlImg = "SELECT s.modality AS default_dept, s.id, s.scan_no AS ref_no, s.patient_id, s.patient AS patient_name,
+$sqlImg = "SELECT s.modality AS default_dept, s.id, s.scan_no AS ref_no,
+                  COALESCE(NULLIF(p_mr.patient_no, ''), NULLIF(p_id.patient_no, ''), s.patient_id) AS patient_id,
+                  s.patient AS patient_name,
                   s.study AS study_title, COALESCE(s.amount, 0) AS amount,
                   COALESCE(s.paid, 0) AS paid, COALESCE(s.discount, 0) AS discount,
                   s.status, s.created_at, s.created_by, s.doctor,
                   s.modality AS dept,
                   'IMG-01' AS branch, s.branch_id,
-                  COALESCE(p.phone, '—') AS patient_phone,
-                  COALESCE(p.age, '—') AS patient_age,
-                  COALESCE(p.gender, '—') AS patient_gender,
+                  COALESCE(p_mr.phone, p_id.phone, '—') AS patient_phone,
+                  COALESCE(p_mr.age, p_id.age, '—') AS patient_age,
+                  COALESCE(p_mr.gender, p_id.gender, '—') AS patient_gender,
                   s.lab_no
            FROM imaging_scans s
-           LEFT JOIN patients p ON p.organization_id = s.organization_id AND (p.id = s.patient_id OR p.patient_no = s.patient_id)
+           LEFT JOIN patients p_mr ON p_mr.organization_id = s.organization_id AND p_mr.patient_no = s.patient_id
+           LEFT JOIN patients p_id ON p_mr.id IS NULL AND p_id.organization_id = s.organization_id AND s.patient_id REGEXP '^[0-9]+$' AND p_id.id = CAST(s.patient_id AS UNSIGNED)
            WHERE s.organization_id = :org AND (
                (s.scan_date IS NOT NULL AND s.scan_date BETWEEN :dt_from AND :dt_to)
                OR (s.scan_date IS NULL AND DATE(s.created_at) BETWEEN :dt_from2 AND :dt_to2)
@@ -382,13 +388,18 @@ foreach ($rawCatalogTests as $ct) {
 }
 
 // 2b. Due Payments Collected in Date Range (counted on payment_date, not booking date)
-$sqlDueRec = "SELECT dp.lab_no AS ref_no, dp.patient_id, dp.patient_name, dp.amount_paid AS paid,
+$sqlDueRec = "SELECT dp.lab_no AS ref_no,
+                     COALESCE(NULLIF(p_mr.patient_no, ''), NULLIF(p_id.patient_no, ''), dp.patient_id) AS patient_id,
+                     dp.patient_name, dp.amount_paid AS paid,
                      dp.payment_date AS created_at, dp.collected_by AS created_by, dp.receipt_no,
                      le.doctor, le.tests AS original_tests, le.created_at AS booked_at,
-                     COALESCE(p.phone, '—') AS patient_phone, COALESCE(p.age, '—') AS patient_age, COALESCE(p.gender, '—') AS patient_gender
+                     COALESCE(p_mr.phone, p_id.phone, '—') AS patient_phone,
+                     COALESCE(p_mr.age, p_id.age, '—') AS patient_age,
+                     COALESCE(p_mr.gender, p_id.gender, '—') AS patient_gender
               FROM due_payments dp
               LEFT JOIN lab_entries le ON le.lab_no = dp.lab_no AND le.organization_id = dp.organization_id
-              LEFT JOIN patients p ON p.organization_id = dp.organization_id AND (p.id = dp.patient_id OR p.patient_no = dp.patient_id)
+              LEFT JOIN patients p_mr ON p_mr.organization_id = dp.organization_id AND p_mr.patient_no = dp.patient_id
+              LEFT JOIN patients p_id ON p_mr.id IS NULL AND p_id.organization_id = dp.organization_id AND dp.patient_id REGEXP '^[0-9]+$' AND p_id.id = CAST(dp.patient_id AS UNSIGNED)
               WHERE dp.organization_id = :org AND DATE(dp.payment_date) BETWEEN :dt_from AND :dt_to";
 $paramsDueRec = [':org' => $orgId, ':dt_from' => $dateFrom, ':dt_to' => $dateTo];
 if ($doctorFilter !== '') {

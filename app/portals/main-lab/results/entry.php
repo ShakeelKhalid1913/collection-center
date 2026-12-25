@@ -348,7 +348,7 @@ if (!$entry) {
     exit;
 }
 
-$patient = patient_repo()->findById((string)($entry['patient_id'] ?? '')) ?: [];
+$patient = patient_repo()->findById((string)($entry['patient_id'] ?? ''), (string)($entry['organization_id'] ?? current_org_id())) ?: [];
 $mrNo = e((string)($patient['patient_no'] ?? ($entry['patient_id'] ?? '—')));
 $patientName = e((string)($entry['patient_name'] ?? ($patient['full_name'] ?? '—')));
 $testsOrdered = e(normalize_tests_list((string)($entry['tests'] ?? '')));

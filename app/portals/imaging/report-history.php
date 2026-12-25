@@ -19,7 +19,7 @@ foreach ($scans as $scan) {
     $study = (string)($scan['study'] ?? $modality);
     $date = !empty($scan['scan_date']) ? format_date($scan['scan_date']) : (!empty($scan['created_at']) ? format_date($scan['created_at']) : '—');
     $status = (string)($scan['status'] ?? 'pending');
-    $pId = (string)($scan['patient_id'] ?? '');
+    $pId = resolve_patient_mr((string)($scan['patient_id'] ?? ''), $orgId);
 
     if ($searchQ !== '') {
         $qLower = strtolower($searchQ);

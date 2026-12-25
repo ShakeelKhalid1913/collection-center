@@ -59,7 +59,7 @@ if (empty($labEntries)) {
     foreach ($labEntries as $idx => $le) {
         $labNo = (string)($le['lab_no'] ?? '');
         $patient = (string)($le['patient_name'] ?? 'Walk-in Patient');
-        $patientId = (string)($le['patient_id'] ?? '—');
+        $patientId = resolve_patient_mr((string)($le['patient_id'] ?? '—'), $orgId);
         $tests = (string)($le['tests'] ?? 'Pathology Test');
         $doctor = (string)($le['doctor'] ?? 'Walk-in / Self');
         $dateDisp = !empty($le['created_at']) ? date('d M Y, h:i A', strtotime($le['created_at'])) : date('d M Y');

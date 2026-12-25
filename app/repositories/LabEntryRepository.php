@@ -148,11 +148,14 @@ class LabEntryRepository
 
         $sql = "SELECT le.lab_no, le.patient_id, le.patient_name, le.tests, le.doctor, le.status, le.created_at,
                        le.amount, le.paid, le.discount, le.is_b2b, le.b2b_client_name, le.branch_id, le.branch,
-                       COALESCE(p.patient_no, le.patient_id) AS mr_no,
-                       COALESCE(p.full_name, le.patient_name) AS full_name,
-                       p.phone, p.age, p.gender
+                       COALESCE(NULLIF(p_mr.patient_no, ''), NULLIF(p_id.patient_no, ''), le.patient_id) AS mr_no,
+                       COALESCE(p_mr.full_name, p_id.full_name, le.patient_name) AS full_name,
+                       COALESCE(p_mr.phone, p_id.phone) AS phone,
+                       COALESCE(p_mr.age, p_id.age) AS age,
+                       COALESCE(p_mr.gender, p_id.gender) AS gender
                 FROM lab_entries le
-                LEFT JOIN patients p ON (p.id = le.patient_id OR p.patient_no = le.patient_id)
+                LEFT JOIN patients p_mr ON p_mr.organization_id = le.organization_id AND p_mr.patient_no = le.patient_id
+                LEFT JOIN patients p_id ON p_mr.id IS NULL AND p_id.organization_id = le.organization_id AND le.patient_id REGEXP '^[0-9]+$' AND p_id.id = CAST(le.patient_id AS UNSIGNED)
                 WHERE le.organization_id = :org";
         $params = ['org' => $orgId];
         if ($branchId !== null && $branchId !== '') {
@@ -245,14 +248,18 @@ class LabEntryRepository
     public function generateNextLabNo(string $orgId = 'ORG-001', bool $peekOnly = false): string
     {
         $settings = setting_repo()->getSettings($orgId);
+        $rawPrefixSetting = trim((string)($settings['lab_no_prefix'] ?? 'L-'));
         $prefix = 'L-';
-        if (!empty($settings['lab_no_prefix']) && strcasecmp(trim((string)$settings['lab_no_prefix']), 'none') === 0) {
+        if (strcasecmp($rawPrefixSetting, 'none') === 0) {
             $prefix = '';
-        } elseif (!empty($settings['lab_no_prefix'])) {
-            $cleanPrefix = preg_replace('/\{[a-zA-Z]+\}[-_]?/i', '', (string)$settings['lab_no_prefix']);
-            $cleanPrefix = trim($cleanPrefix);
-            if ($cleanPrefix !== '') {
-                $prefix = str_ends_with($cleanPrefix, '-') ? $cleanPrefix : $cleanPrefix . '-';
+        } elseif ($rawPrefixSetting !== '') {
+            $resolvedPrefix = str_ireplace('{YEAR}', date('Y'), $rawPrefixSetting);
+            $resolvedPrefix = preg_replace('/\{[a-zA-Z]+\}/i', '', $resolvedPrefix) ?? $resolvedPrefix;
+            $resolvedPrefix = trim($resolvedPrefix);
+            if ($resolvedPrefix !== '') {
+                $prefix = (str_ends_with($resolvedPrefix, '-') || str_ends_with($resolvedPrefix, '_'))
+                    ? $resolvedPrefix
+                    : $resolvedPrefix . '-';
             }
         }
 
@@ -268,28 +275,37 @@ class LabEntryRepository
             ]
         );
         $maxExisting = (int)($row['max_seq'] ?? 0);
-        $seqSetting = isset($settings['next_lab_seq']) && (int)$settings['next_lab_seq'] >= 10000 ? (int)$settings['next_lab_seq'] : 10001;
-        $nextSeq = max($seqSetting, $maxExisting + 1, 10001);
+        if (isset($settings['next_lab_seq']) && $settings['next_lab_seq'] !== null && (int)$settings['next_lab_seq'] >= 1) {
+            $nextSeq = (int)$settings['next_lab_seq'];
+        } else {
+            $nextSeq = max($maxExisting + 1, 10001);
+        }
 
         $labNo = $prefix . (string)$nextSeq;
         // Guarantee uniqueness within this organization even under concurrent requests
+        $foundFree = false;
         for ($attempt = 0; $attempt < 50; $attempt++) {
             $taken = $this->db->fetchOne(
                 "SELECT id FROM lab_entries WHERE organization_id = :org AND lab_no = :lab LIMIT 1",
                 ['org' => $orgId, 'lab' => $labNo]
             );
             if (!$taken) {
+                $foundFree = true;
                 break;
             }
             $nextSeq++;
+            $labNo = $prefix . (string)$nextSeq;
+        }
+        if (!$foundFree) {
+            $nextSeq = max($nextSeq, $maxExisting + 1);
             $labNo = $prefix . (string)$nextSeq;
         }
 
         if (!$peekOnly) {
             try {
                 $this->db->execute(
-                    "UPDATE lab_settings SET next_lab_seq = :nextSeq, lab_no_prefix = :pref WHERE organization_id = :org",
-                    ['nextSeq' => $nextSeq + 1, 'pref' => $prefix, 'org' => $orgId]
+                    "UPDATE lab_settings SET next_lab_seq = :nextSeq WHERE organization_id = :org",
+                    ['nextSeq' => $nextSeq + 1, 'org' => $orgId]
                 );
             } catch (\Throwable $e) {}
         }
@@ -431,12 +447,29 @@ class LabEntryRepository
         return ['success' => $ok, 'lab_no' => $labNo, 'id' => $id];
     }
 
-    public function getByPatientId(string $patientId): array
+    public function getByPatientId(string $patientId, ?string $altPatientId = null, ?string $orgId = null): array
     {
-        return $this->db->fetchAll(
-            "SELECT * FROM lab_entries WHERE patient_id = :pid ORDER BY created_at DESC",
-            ['pid' => $patientId]
-        );
+        $ids = array_values(array_unique(array_filter([
+            trim($patientId),
+            trim((string)($altPatientId ?? '')),
+        ], static fn (string $v): bool => $v !== '')));
+        if ($ids === []) {
+            return [];
+        }
+        $params = [];
+        $placeholders = [];
+        foreach ($ids as $i => $val) {
+            $k = 'pid_' . $i;
+            $placeholders[] = ':' . $k;
+            $params[$k] = $val;
+        }
+        $sql = 'SELECT * FROM lab_entries WHERE patient_id IN (' . implode(', ', $placeholders) . ')';
+        if ($orgId !== null && $orgId !== '') {
+            $sql .= ' AND organization_id = :org_id';
+            $params['org_id'] = $orgId;
+        }
+        $sql .= ' ORDER BY created_at DESC';
+        return $this->db->fetchAll($sql, $params);
     }
 
     public function syncImagingScans(string $labNo, string $tests, array $data): void

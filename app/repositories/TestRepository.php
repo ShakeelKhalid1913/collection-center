@@ -54,13 +54,18 @@ class TestRepository
                 'normal_value' => "ALTER TABLE tests ADD COLUMN normal_value VARCHAR(128) NULL",
                 'reference_value' => "ALTER TABLE tests ADD COLUMN reference_value VARCHAR(128) NULL",
                 'result_type' => "ALTER TABLE tests ADD COLUMN result_type VARCHAR(32) NULL",
-                'result_options' => "ALTER TABLE tests ADD COLUMN result_options VARCHAR(255) NULL",
+                'result_options' => "ALTER TABLE tests ADD COLUMN result_options TEXT NULL",
                 'report_template' => "ALTER TABLE tests ADD COLUMN report_template VARCHAR(64) NULL",
             ];
             foreach ($toAdd as $col => $sql) {
                 if (!in_array($col, $existing, true)) {
                     $this->db->execute($sql);
                 }
+            }
+            if (in_array('result_options', $existing, true)) {
+                try {
+                    $this->db->execute("ALTER TABLE tests MODIFY COLUMN result_options TEXT NULL");
+                } catch (\Throwable $ignored) {}
             }
         } catch (\Throwable $ignored) {
         }

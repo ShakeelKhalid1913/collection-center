@@ -118,12 +118,13 @@ if ($q !== '') {
 }
 
 if ($patientId !== '') {
-    $selectedPatient = patient_repo()->findById($patientId);
+    $selectedPatient = patient_repo()->findById($patientId, $orgId);
     if ($selectedPatient) {
-        $patientVisits = lab_repo()->getByPatientId((string)($selectedPatient['id'] ?? ''));
-        if ($patientVisits === [] && !empty($selectedPatient['patient_no'])) {
-            $patientVisits = lab_repo()->getByPatientId((string)$selectedPatient['patient_no']);
-        }
+        $patientVisits = lab_repo()->getByPatientId(
+            (string)($selectedPatient['patient_no'] ?? ''),
+            (string)($selectedPatient['id'] ?? ''),
+            $orgId
+        );
         if ($patientVisits === []) {
             $name = strtolower(trim((string)($selectedPatient['full_name'] ?? $selectedPatient['name'] ?? '')));
             foreach ($allEntries as $ae) {
@@ -234,7 +235,7 @@ if ($q !== '' && $labNo === '' && $patientId === '') {
 }
 
 if ($patientId !== '' && $labNo === '') {
-    $selectedPatient = patient_repo()->findById($patientId);
+    $selectedPatient = patient_repo()->findById($patientId, $orgId);
     $pname = e(format_patient_name((string)($selectedPatient['title'] ?? ''), (string)($selectedPatient['full_name'] ?? $selectedPatient['name'] ?? $patientId)));
     $visitRows = '';
     foreach ($patientVisits as $ae) {
